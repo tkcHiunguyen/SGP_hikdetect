@@ -346,6 +346,7 @@ test('stream commands use the connected ID, serialize clicks and defer to newer 
   store.selectDevice(0)
   socket.emit('camera-connection', connected)
   const request = store.requestStreamToggle()
+  assert.equal(store.streamAction, 'starting')
   await store.requestStreamToggle()
   assert.equal(fetch.mock.callCount(), 1)
   const [path, options] = fetch.mock.calls[0].arguments
@@ -361,9 +362,13 @@ test('stream commands use the connected ID, serialize clicks and defer to newer 
   await request
   assert.equal(store.streaming, false)
   assert.equal(store.connectionBusy, false)
+  assert.equal(store.streamAction, null)
   socket.emit('camera-connection', running)
   fetch.mock.mockImplementation(() => Response.json(connected))
-  await store.requestStreamToggle()
+  const stopRequest = store.requestStreamToggle()
+  assert.equal(store.streamAction, 'stopping')
+  await stopRequest
+  assert.equal(store.streamAction, null)
   assert.equal(fetch.mock.calls[1].arguments[0], '/api/camera/stop-stream')
   assert.equal(store.streaming, false)
   assert.equal(store.connectedDeviceId, gige.device_id)

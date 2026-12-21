@@ -69,7 +69,8 @@ test('preview retries remote closure with backoff and cancels retries when hidde
     delete globalThis.requestAnimationFrame
     delete globalThis.cancelAnimationFrame
   })
-  const { hasFrame } = scope.run(() => useCameraPreview(cameras, hidden, viewport, t.mock.fn()))
+  const emit = t.mock.fn()
+  const { hasFrame, loading } = scope.run(() => useCameraPreview(cameras, hidden, viewport, emit))
   const renderFrame = t.mock.fn()
   const canvas = {
     width: 2, height: 1,
@@ -92,8 +93,17 @@ test('preview retries remote closure with backoff and cancels retries when hidde
     assert.equal(hasFrame.value, false)
   }
 
+  assert.equal(loading.value, true)
   draw(sockets[0])
+  t.mock.timers.tick(999)
+  frame.frame_index = 165
+  draw(sockets[0])
+  assert.deepEqual(emit.mock.calls.at(-1).arguments, ['frame', null])
+  assert.equal(hasFrame.value, false)
+  t.mock.timers.tick(1)
   assert.equal(hasFrame.value, true)
+  assert.equal(loading.value, false)
+  assert.deepEqual(emit.mock.calls.at(-1).arguments, ['frame', frame])
   disconnect(sockets[0])
   t.mock.timers.tick(249)
   assert.equal(sockets.length, 1)
@@ -103,6 +113,8 @@ test('preview retries remote closure with backoff and cancels retries when hidde
   assert.equal(sockets.length, 2)
   t.mock.timers.tick(1)
   draw(sockets[2])
+  t.mock.timers.tick(250)
+  assert.equal(loading.value, false)
   assert.equal(hasFrame.value, true)
   assert.equal(canvas.getContext.mock.callCount(), 2)
   disconnect(sockets[2], 1000)
@@ -116,9 +128,11 @@ test('preview retries remote closure with backoff and cancels retries when hidde
 
   hidden.value = false
   await nextTick()
+  assert.equal(loading.value, false)
   sockets[4].onmessage({ data: 'invalid header' })
   assert.deepEqual(sockets[4].close.mock.calls[0].arguments, [4000, 'Invalid preview'])
   disconnect(sockets[4])
+  assert.equal(loading.value, false)
   t.mock.timers.tick(10000)
   assert.equal(sockets.length, 5)
 
@@ -147,4 +161,62 @@ test('preview retries remote closure with backoff and cancels retries when hidde
   disconnect(sockets.at(-1))
   t.mock.timers.tick(10000)
   assert.equal(sockets.length, 12)
+
+  // A new acquisition still shows the dialog, even after Hide and Show.
+  cameras.streaming = false
+  await nextTick()
+  cameras.streaming = true
+  await nextTick()
+  assert.equal(loading.value, true)
+  t.mock.timers.tick(5000)
+  assert.equal(loading.value, false)
+  assert.equal(hasFrame.value, false)
+  draw(sockets.at(-1))
+  assert.equal(hasFrame.value, true)
+  hidden.value = true
+  await nextTick()
+  assert.equal(loading.value, false)
+  assert.equal(hasFrame.value, false)
+  assert.equal(sockets.at(-1).close.mock.callCount(), 1)
+  hidden.value = false
+  await nextTick()
+  assert.equal(loading.value, false)
+  draw(sockets.at(-1))
+  assert.equal(hasFrame.value, true)
+  assert.deepEqual(emit.mock.calls.at(-1).arguments, ['frame', frame])
+  cameras.streaming = false
+  await nextTick()
+  t.mock.timers.tick(5000)
+  assert.equal(loading.value, false)
+  assert.equal(hasFrame.value, false)
+})
+
+test('only an explicit stop shows the dialog for at least one second and until the request settles', t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  const cameras = reactive({ streaming: true, connectedDeviceId: 'cam', streamAction: null })
+  const scope = effectScope()
+  const hidden = ref(false)
+  const { stopping } = scope.run(() => useCameraPreview(cameras, hidden, shallowRef(null), t.mock.fn()))
+
+  hidden.value = true
+  assert.equal(stopping.value, false)
+  cameras.streamAction = 'stopping'
+  cameras.streaming = false
+  cameras.streamAction = null
+  t.mock.timers.tick(999)
+  assert.equal(stopping.value, true)
+  t.mock.timers.tick(1)
+  assert.equal(stopping.value, false)
+
+  cameras.streaming = true
+  cameras.streamAction = 'stopping'
+  t.mock.timers.tick(1000)
+  assert.equal(stopping.value, true)
+  cameras.streamAction = null
+  assert.equal(stopping.value, false)
+
+  cameras.streamAction = 'stopping'
+  cameras.streamAction = null
+  scope.stop()
+  assert.equal(stopping.value, false)
 })

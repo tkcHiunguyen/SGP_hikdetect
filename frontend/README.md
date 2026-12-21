@@ -46,11 +46,15 @@ Chuyển trang giữ nguyên Pinia. Mất Socket.IO sẽ xóa trạng thái kế
 
 Kết nối camera rồi bấm **Start acquisition**. `requestStreamToggle()` trong Pinia gửi ID của camera đang kết nối. Trạng thái `streaming` được đồng bộ qua `camera-connection`, kể cả khi tải lại trang.
 
+Khi bắt đầu thu ảnh với khung xem đang hiện hoặc vào trang Stream lúc camera đang thu ảnh, popup **Loading camera stream** dùng cùng kiểu với popup kết nối camera. Ảnh và thông số xuất hiện cùng lúc sau ít nhất 1 giây, dùng frame mới nhất đã nhận. Nếu sau 5 giây vẫn chưa có ảnh, popup đóng để người dùng có thể bấm Stop. Kênh xem vẫn chờ ảnh. Việc tự mở lại WebSocket trong cùng lượt xem không bật lại popup.
+
 `useCameraPreview.js` mở [WebSocket nhận ảnh](../backend/features/cameras/README.md#live-stream) khi viewport đang hiện và camera đang thu ảnh. `useFrameRenderer.js` vẽ pixel vào canvas của `AppViewport` bằng WebGL2 hoặc Canvas 2D khi không có WebGL2. Sau khi vẽ, FE chờ `requestAnimationFrame` để gửi `next`. Mỗi viewport chỉ chờ một ảnh tại một thời điểm. Pinia không lưu pixel.
 
 Nếu riêng kênh xem ảnh bị ngắt, FE thử mở lại tối đa 5 lần với khoảng chờ tăng dần từ 250 ms đến 5 giây. Sau khi vẽ được ảnh, bộ đếm trở về 0. Lỗi dữ liệu và lỗi vẽ ảnh dừng phiên xem ngay. FE không tự kết nối lại camera hay gọi Start. Có thể dùng **Hide image** rồi **Show image** để mở lại kênh xem.
 
-**Hide image** hoặc rời trang Stream sẽ đóng kênh xem ảnh. Backend vẫn thu và thay thế frame mới nhất. **Show image** hoặc quay lại trang sẽ lấy ảnh mới nhất. **Stop acquisition** dừng thu ảnh và giữ camera kết nối.
+**Hide image** hoặc rời trang Stream sẽ đóng kênh xem ảnh. Backend vẫn thu và thay thế frame mới nhất. **Show image** mở lại kênh và hiển thị ảnh ngay khi nhận được. Cả **Hide image** và **Show image** đều không mở popup.
+
+**Stop acquisition** dừng thu ảnh và giữ camera kết nối. Popup **Stopping camera stream** hiện ngay khi bấm, kể cả khi đã ẩn ảnh. Popup chỉ đóng khi yêu cầu kết thúc và đã hiển thị ít nhất 1 giây.
 
 ## Gọi component UI
 

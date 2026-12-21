@@ -4,6 +4,7 @@ import { useCameraStore } from '@/stores/cameraStore.js'
 import { useCameraPreview } from '../useCameraPreview.js'
 import fullscreenIcon from '@/assets/icons/material/fullscreen.svg'
 import AppButton from '@/components/ui/AppButton.vue'
+import AppDialog from '@/components/ui/AppDialog.vue'
 import AppIcon from '@/components/ui/AppIcon.vue'
 import AppImageOverlay from '@/components/ui/AppImageOverlay.vue'
 import AppViewport from '@/components/ui/AppViewport.vue'
@@ -15,7 +16,7 @@ const viewport = useTemplateRef('viewport')
 const hidden = computed(() => props.hidden)
 const isFullscreen = ref(false)
 const fullscreenLabel = computed(() => isFullscreen.value ? 'Exit fullscreen' : 'Fullscreen display')
-const { deviceId, hasFrame } = useCameraPreview(cameras, hidden, viewport, emit)
+const { deviceId, hasFrame, loading, stopping } = useCameraPreview(cameras, hidden, viewport, emit)
 
 function handleFullscreenChange(event) {
   isFullscreen.value = document.fullscreenElement === event.currentTarget
@@ -58,4 +59,5 @@ async function handleFullscreen() {
       <AppIcon :src="fullscreenIcon" size="lg" />
     </AppButton>
   </AppViewport>
+  <AppDialog loading :open="loading || stopping" :title="stopping ? 'Stopping camera stream' : 'Loading camera stream'" />
 </template>

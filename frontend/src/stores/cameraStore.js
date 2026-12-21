@@ -24,9 +24,9 @@ export const useCameraStore = defineStore('camera', () => {
   const disconnectingDeviceId = ref(null)
   const connectedDeviceId = ref(null)
   const streaming = ref(false)
-  const streamBusy = ref(false)
+  const streamAction = ref(null)
   const connectionRevision = ref(0)
-  const connectionBusy = computed(() => !!(connectingDeviceId.value || disconnectingDeviceId.value || streamBusy.value))
+  const connectionBusy = computed(() => !!(connectingDeviceId.value || disconnectingDeviceId.value || streamAction.value))
   const connectionState = computed(() => {
     if (connectingDeviceId.value) return 'connecting'
     if (disconnectingDeviceId.value) return 'disconnecting'
@@ -127,14 +127,15 @@ export const useCameraStore = defineStore('camera', () => {
     const deviceId = connectedDeviceId.value
     if (!deviceId || connectionBusy.value) return
     const revisionAtStart = connectionRevision.value
-    streamBusy.value = true
+    const start = !streaming.value
+    streamAction.value = start ? 'starting' : 'stopping'
     try {
-      const result = await setCameraStreaming(deviceId, !streaming.value)
+      const result = await setCameraStreaming(deviceId, start)
       if (connectionRevision.value === revisionAtStart) applyConnectionStatus(result)
     } catch (error) {
       console.log('[Camera] Stream request failed', error.message, error.body ?? error)
     } finally {
-      streamBusy.value = false
+      streamAction.value = null
     }
   }
 
@@ -158,7 +159,7 @@ export const useCameraStore = defineStore('camera', () => {
 
   return {
     devices, displayDevices, selectedDeviceIndex, scanning, scanCooldownUntilMs, lastUpdateSource, lastUpdatedAtUnixMs,
-    connectingDeviceId, disconnectingDeviceId, connectedDeviceId, streaming, connectionBusy, connectionState,
+    connectingDeviceId, disconnectingDeviceId, connectedDeviceId, streaming, streamAction, connectionBusy, connectionState,
     selectedDevice, hasScanned,
     requestDeviceScan, requestDeviceConnection, requestDeviceDisconnection, requestStreamToggle,
     applyDevices, applyConnectionStatus, clearConnectionStatus, selectDevice,
