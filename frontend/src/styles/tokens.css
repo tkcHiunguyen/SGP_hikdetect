@@ -60,6 +60,7 @@
   --hk-motion-color: 220ms;
   --hk-motion-slide: 240ms;
   --hk-motion-sidebar: 250ms;
+  --hk-motion-tooltip: 380ms;
   --hk-motion-link: 720ms;
   --hk-motion-icon: 600ms;
   --hk-motion-spin: 800ms;

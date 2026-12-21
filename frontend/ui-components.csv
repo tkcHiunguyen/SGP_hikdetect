@@ -18,5 +18,5 @@
 "AppStatusBadge","Đã duyệt","src/components/ui/AppStatusBadge.vue","src/features/stream/device_management/components/DeviceCard.vue","Chấm xanh khi phát hiện camera, trắng khi đã kết nối."
 "AppToggle","Đã duyệt","src/components/ui/AppToggle.vue","","On, Off, Disabled và hover."
 "AppToolbar","Chưa duyệt riêng","src/components/ui/AppToolbar.vue","src/features/stream/live_stream/components/StreamDisplayToolbar.vue",
-"AppTooltip","Chưa duyệt riêng","src/components/ui/AppTooltip.vue","",
+"AppTooltip","Chưa duyệt riêng","src/components/ui/AppTooltip.vue","src/features/stream/live_stream/components/StreamDisplayToolbar.vue | src/features/stream/live_stream/components/StreamDisplayViewport.vue","Nhãn khi rê chuột hoặc dùng phím Tab trên thanh công cụ và nút toàn màn hình của Live View."
 "AppViewport","Đã duyệt","src/components/ui/AppViewport.vue","src/features/stream/live_stream/components/StreamDisplayViewport.vue",

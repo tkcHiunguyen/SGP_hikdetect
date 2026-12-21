@@ -24,6 +24,7 @@ import zoomOut from '@/assets/icons/mvs/ZoomOut.png'
 import AppButton from '@/components/ui/AppButton.vue'
 import AppIcon from '@/components/ui/AppIcon.vue'
 import AppToolbar from '@/components/ui/AppToolbar.vue'
+import AppTooltip from '@/components/ui/AppTooltip.vue'
 
 const cameras = useCameraStore()
 const hidden = defineModel('hidden', { type: Boolean, default: false })
@@ -100,25 +101,25 @@ function handleToolClick(tool) {
       class="flex max-w-full flex-wrap items-center gap-1 border-e border-[var(--hk-hairline)] pe-2 last:ms-auto last:border-0 last:pe-0"
     >
       <template v-for="tool in group.tools" :key="tool.label">
-        <AppButton
-          v-if="tool.icon"
-          variant="ghost"
-          icon-only
-          :disabled="tool.disabled"
-          :text-color="tool.active ? (tool.alternate.color ?? 'var(--hk-accent-ink)') : (tool.color ?? 'var(--hk-text)')"
-          hover-color="var(--hk-green-light)"
-          hover-text-color="var(--hk-black)"
-          :aria-label="tool.active ? tool.alternate.label : tool.label"
-          :title="tool.active ? tool.alternate.label : tool.label"
-          :aria-pressed="tool.alternate ? Boolean(tool.active) : undefined"
-          @click="handleToolClick(tool)"
-        >
-          <AppIcon
-            :src="tool.active ? tool.alternate.icon : tool.icon"
-            :hover-motion="tool.active ? tool.alternate.motion : tool.motion"
-            size="md"
-          />
-        </AppButton>
+        <AppTooltip v-if="tool.icon" v-slot="{ descriptionId }" :text="tool.active ? tool.alternate.label : tool.label">
+          <AppButton
+            variant="ghost"
+            icon-only
+            :disabled="tool.disabled"
+            :text-color="tool.active ? (tool.alternate.color ?? 'var(--hk-accent-ink)') : (tool.color ?? 'var(--hk-text)')"
+            hover-color="var(--hk-green-light)"
+            hover-text-color="var(--hk-black)"
+            :aria-labelledby="descriptionId"
+            :aria-pressed="tool.alternate ? Boolean(tool.active) : undefined"
+            @click="handleToolClick(tool)"
+          >
+            <AppIcon
+              :src="tool.active ? tool.alternate.icon : tool.icon"
+              :hover-motion="tool.active ? tool.alternate.motion : tool.motion"
+              size="md"
+            />
+          </AppButton>
+        </AppTooltip>
         <span v-else class="min-w-9 cursor-default text-center text-[length:var(--hk-font-size-panel-body)] font-bold select-none">
           {{ tool.label }}
         </span>
