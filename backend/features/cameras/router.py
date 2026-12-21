@@ -1,0 +1,63 @@
+from fastapi import APIRouter
+
+from .controller import (
+    connect_camera_device, disconnect_camera_device, get_camera_connection_status, scan_camera_devices,
+    start_camera_stream, stop_camera_stream, stream_camera_frames,
+)
+from .schemas import CameraConnectionStatus, ConnectDeviceResponse
+
+camera_router = APIRouter(prefix="/camera", tags=["camera"])
+camera_router.get(
+    "/scan-devices",
+    operation_id="scan_camera_devices",
+    summary="Scan camera devices",
+    responses={503: {"description": "MVS camera discovery failed"}},
+)(scan_camera_devices)
+camera_router.get(
+    "/connection-status",
+    operation_id="get_camera_connection_status",
+    summary="Read camera connection status",
+    responses={503: {"description": "MVS connection status unavailable"}},
+)(get_camera_connection_status)
+camera_router.post(
+    "/connect-device",
+    operation_id="connect_camera_device",
+    summary="Connect a camera device",
+    responses={
+        404: {"description": "Camera is no longer present"},
+        409: {"description": "Camera information changed or another camera is connected"},
+        503: {"model": ConnectDeviceResponse, "description": "MVS camera connection failed"},
+    },
+)(connect_camera_device)
+camera_router.post(
+    "/disconnect-device",
+    operation_id="disconnect_camera_device",
+    summary="Disconnect a camera device",
+    responses={
+        409: {"description": "Another camera is connected"},
+        503: {"description": "MVS camera disconnection failed"},
+    },
+)(disconnect_camera_device)
+camera_router.post(
+    "/start-stream",
+    operation_id="start_camera_stream",
+    summary="Start newest-frame camera stream",
+    response_model=CameraConnectionStatus,
+    responses={
+        409: {"description": "Camera is not connected"},
+        503: {"description": "MVS stream start failed"},
+    },
+)(start_camera_stream)
+camera_router.post(
+    "/stop-stream",
+    operation_id="stop_camera_stream",
+    summary="Stop newest-frame camera stream",
+    response_model=CameraConnectionStatus,
+    responses={
+        409: {"description": "Another camera is connected"},
+        503: {"description": "MVS stream stop failed"},
+    },
+)(stop_camera_stream)
+
+camera_stream_router = APIRouter(prefix="/ws/camera")
+camera_stream_router.websocket("/stream", name="camera_stream")(stream_camera_frames)

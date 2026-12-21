@@ -1,0 +1,25 @@
+ls:
+  src:
+    .js: camelCase
+    .vue: PascalCase
+  src/components/ui:
+    .vue: regex:App[A-Z][a-zA-Z0-9]*
+  src/layouts:
+    .vue: regex:([A-Z][a-zA-Z0-9]*Layout|App[A-Z][a-zA-Z0-9]*)
+  src/features/*/*:
+    .js: regex:use[A-Z][a-zA-Z0-9]*
+    .vue: PascalCase
+  src/features/*/*/components:
+    .vue: PascalCase
+  src/services/*:
+    .js: regex:[a-z][a-zA-Z0-9]*(Api|Socket)
+  src/assets/icons/phosphor:
+    .svg: kebab-case
+  src/assets/icons/material:
+    .svg: snake_case
+  test:
+    .test.js: snake_case
+
+ignore:
+  - node_modules
+  - dist

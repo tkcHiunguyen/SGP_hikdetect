@@ -1,0 +1,39 @@
+{
+  "name": "frontend",
+  "private": true,
+  "version": "0.0.0",
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "build": "vite build",
+    "lint": "eslint .",
+    "check:files": "node scripts/check-files.mjs",
+    "check:names": "ls-lint",
+    "check:imports": "dependency-cruiser src",
+    "test": "node --test test/*.test.js",
+    "check:code": "npm run check:names && npm run lint && npm run check:files",
+    "check": "npm run check:code && npm test && npm run build",
+    "audit": "npm audit --audit-level=high",
+    "preview": "vite preview"
+  },
+  "dependencies": {
+    "pinia": "^3.0.4",
+    "socket.io-client": "^4.8.4",
+    "vue": "^3.5.46",
+    "vue-router": "^4.6.5"
+  },
+  "devDependencies": {
+    "@eslint/js": "^10.0.1",
+    "@ls-lint/ls-lint": "^2.3.2",
+    "@tailwindcss/vite": "^4.3.5",
+    "@vitejs/plugin-vue": "^6.0.11",
+    "dependency-cruiser": "^18.9.1",
+    "eslint": "^10.17.0",
+    "eslint-plugin-vue": "^10.13.0",
+    "globals": "^17.15.0",
+    "postcss": "^8.5.34",
+    "postcss-selector-parser": "^7.2.1",
+    "tailwindcss": "^4.3.5",
+    "vite": "^8.4.0"
+  }
+}

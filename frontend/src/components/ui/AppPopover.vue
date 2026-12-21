@@ -1,0 +1,40 @@
+<script setup>
+import { useId } from 'vue'
+import AppButton from './AppButton.vue'
+
+defineProps({ label: { type: String, required: true } })
+const id = useId()
+const triggerProps = { popovertarget: id, 'aria-controls': id }
+</script>
+
+<template>
+  <slot name="trigger" :trigger-props="triggerProps">
+    <AppButton v-bind="triggerProps" variant="outline" compact>{{ label }}</AppButton>
+  </slot>
+  <div :id="id" class="app-popover" popover="auto" role="group" :aria-label="label">
+    <slot />
+  </div>
+</template>
+
+<style scoped>
+.app-popover {
+  max-width: calc(100% - 2rem);
+  max-height: calc(100% - 2rem);
+  margin: auto;
+  padding: .75rem;
+  border: 1px solid var(--hk-hairline);
+  border-radius: var(--hk-radius);
+  background: var(--hk-surface-soft);
+  color: var(--hk-text);
+  box-shadow: var(--hk-popover-shadow);
+}
+
+@supports (position-area: block-end span-inline-end) {
+  .app-popover {
+    inset: auto;
+    margin: .25rem 0;
+    position-area: block-end span-inline-end;
+    position-try-fallbacks: flip-block, flip-inline, flip-block flip-inline;
+  }
+}
+</style>

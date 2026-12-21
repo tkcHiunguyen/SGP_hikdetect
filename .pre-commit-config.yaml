@@ -1,0 +1,9 @@
+repos:
+  - repo: local
+    hooks:
+      - id: web-check
+        name: HIK Detect web code and architecture
+        language: system
+        entry: 'cmd.exe /d /c "check.cmd"'
+        pass_filenames: false
+        files: ^(frontend/|backend/|[^/]+\.(py|toml|cmd)$|\.pre-commit-config\.yaml$)

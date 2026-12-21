@@ -1,0 +1,65 @@
+"""One capture thread and a single replaceable frame per acquisition session."""
+
+import logging
+from collections.abc import Callable
+from dataclasses import dataclass
+from threading import Condition, Event, Thread
+from time import monotonic_ns
+
+logger = logging.getLogger("uvicorn.hik")
+
+
+@dataclass(frozen=True, slots=True)
+class Frame:
+    frame_index: int
+    captured_at_unix_ms: int
+    width: int
+    height: int
+    pixel_format: str
+    pixels: bytes
+
+
+class StreamRuntime:
+    def __init__(self, device_id: str, read: Callable[[], Frame | None]):
+        self.device_id = device_id
+        self.epoch = monotonic_ns() // 1000
+        self._ready = Condition()
+        self._stopped = Event()
+        self._latest: Frame | None = None
+        self._revision = 0
+        self._worker = Thread(target=self._capture, args=(read,), name="mvs-acquisition", daemon=True)
+
+    @property
+    def running(self) -> bool:
+        return not self._stopped.is_set()
+
+    def start(self) -> None:
+        self._worker.start()
+
+    def _capture(self, read: Callable[[], Frame | None]) -> None:
+        try:
+            while self.running:
+                frame = read()
+                if frame is not None:
+                    with self._ready:
+                        self._latest = frame
+                        self._revision += 1
+                        self._ready.notify_all()
+        except Exception as exc:
+            logger.error("Camera acquisition stopped (%s).", exc)
+        finally:
+            with self._ready:
+                self._stopped.set()
+                self._latest = None
+                self._ready.notify_all()
+
+    def wait_next(self, after: int) -> tuple[int, Frame | None]:
+        with self._ready:
+            self._ready.wait_for(lambda: not self.running or self._revision > after, timeout=1)
+            frame = self._latest if self.running and self._revision > after else None
+            return self._revision, frame
+
+    def stop(self) -> None:
+        self._stopped.set()
+        # A read has a finite SDK timeout. Never destroy a handle still used by the worker.
+        self._worker.join()

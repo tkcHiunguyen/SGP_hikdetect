@@ -1,0 +1,320 @@
+"""Discover cameras and acquire the newest frame through the bundled SDK."""
+
+import ctypes
+import logging
+import time
+from collections import Counter
+from dataclasses import replace
+from ipaddress import IPv4Address
+from threading import Lock
+
+from .errors import MvsCleanupError
+from .schemas import CameraSummary
+from .stream_runtime import Frame, StreamRuntime
+
+logger = logging.getLogger("uvicorn.hik")
+
+_sdk_lock = Lock()  # Serialize lifecycle changes. Acquisition owns its handle until stop() joins.
+_device_info_by_id = {}
+_active_camera = None  # ponytail: one open camera. Use a map by device_id for simultaneous streams.
+_stream: StreamRuntime | None = None
+_sdk = None
+
+
+def _check(code: int, operation: str) -> None:
+    if code:
+        raise RuntimeError(f"{operation} failed: 0x{code & 0xFFFFFFFF:08X}")
+
+
+def _text(field) -> str:
+    return bytes(field).partition(b"\0")[0].decode("utf-8", errors="replace").strip()
+
+
+def _get_sdk():
+    global _sdk
+    if _sdk is None:
+        from vendor.hikrobot_mvs.MvImport import MvCameraControl_class as sdk
+
+        _check(sdk.MvCamera.MV_CC_Initialize(), "MV_CC_Initialize")
+        _sdk = sdk
+        logger.info("Hikrobot MVS SDK ready.")
+    return _sdk
+
+
+def enumerate_devices() -> list[CameraSummary]:
+    global _device_info_by_id
+    with _sdk_lock:
+        sdk = _get_sdk()
+        devices = sdk.MV_CC_DEVICE_INFO_LIST()
+        mask = sdk.MV_GIGE_DEVICE | sdk.MV_GENTL_GIGE_DEVICE | sdk.MV_USB_DEVICE
+        _check(sdk.MvCamera.MV_CC_EnumDevices(mask, devices), "MV_CC_EnumDevices")
+
+        found = {}
+        for index in range(devices.nDeviceNum):
+            info = devices.pDeviceInfo[index].contents
+            key = index
+            same_subnet = False
+            if info.nTLayerType in (sdk.MV_GIGE_DEVICE, sdk.MV_GENTL_GIGE_DEVICE):
+                data = info.SpecialInfo.stGigEInfo
+                ip, transport = str(IPv4Address(data.nCurrentIp)), "GigE"
+                mac = ((info.nMacAddrHigh & 0xFFFF) << 32) | info.nMacAddrLow
+                subnet = data.nCurrentSubNetMask
+                mac_address = mac.to_bytes(6, "big").hex(":").upper() if mac else None
+                device_id = f"GigE:mac:{mac_address}" if mac_address else None
+                subnet_mask = str(IPv4Address(subnet))
+                gateway = str(IPv4Address(data.nDefultGateWay))
+                same_subnet = bool(subnet and data.nNetExport and
+                                   (data.nNetExport & subnet) == (data.nCurrentIp & subnet))
+            elif info.nTLayerType == sdk.MV_USB_DEVICE:
+                data = info.SpecialInfo.stUsb3VInfo
+                ip, transport = None, "USB3"
+                mac_address = subnet_mask = gateway = None
+                guid = _text(data.chDeviceGUID)
+                device_id = f"USB3:guid:{guid}" if guid else None
+            else:
+                continue
+
+            serial = _text(data.chSerialNumber)
+            if not device_id and serial:
+                device_id = f"{transport}:serial:{serial}"
+            if transport == "GigE" and device_id:
+                key = (device_id, ip)
+            if key not in found or (same_subnet and not found[key][1]):
+                summary = CameraSummary(
+                    device_id=device_id,
+                    model=_text(data.chModelName) or "Unknown",
+                    serial=serial,
+                    ip=ip,
+                    transport=transport,
+                    device_user=_text(data.chUserDefinedName) or None,
+                    mac_address=mac_address,
+                    subnet_mask=subnet_mask,
+                    gateway=gateway,
+                    manufacturer=_text(data.chManufacturerName) or None,
+                    version=_text(data.chDeviceVersion) or None,
+                    occupy_user=None,  # MV_CC_EnumDevices does not report the controlling client.
+                )
+                found[key] = summary, same_subnet, info
+
+        counts = Counter(summary.device_id for summary, _, _ in found.values())
+        summaries = []
+        by_id = {}
+        for summary, _, info in found.values():
+            device_id = summary.device_id
+            if device_id and counts[device_id] == 1:
+                by_id[device_id] = sdk.MV_CC_DEVICE_INFO.from_buffer_copy(info)
+            elif device_id:
+                summary = replace(summary, device_id=None)
+            summaries.append(summary)
+        _device_info_by_id = by_id
+        return summaries
+
+
+def current_stream() -> StreamRuntime | None:
+    stream = _stream
+    return stream if stream and stream.running else None
+
+
+def _stop_grabbing_locked(camera) -> None:
+    global _stream
+    if _stream is None:
+        return
+    _stream.stop()
+    result = int(camera.MV_CC_StopGrabbing()) & 0xFFFFFFFF
+    if result != _get_sdk().MV_E_CALLORDER:  # Already stopped after transport loss.
+        _check(result, "MV_CC_StopGrabbing")
+    _stream = None
+
+
+def _release(camera, opened: bool) -> None:
+    global _stream
+    errors = []
+    if opened:
+        try:
+            _stop_grabbing_locked(camera)
+        except Exception as exc:
+            errors.append(exc)
+        finally:
+            _stream = None
+        try:
+            _check(camera.MV_CC_CloseDevice(), "MV_CC_CloseDevice")
+        except Exception as exc:
+            errors.append(exc)
+    try:
+        _check(camera.MV_CC_DestroyHandle(), "MV_CC_DestroyHandle")
+    except Exception as exc:
+        errors.append(exc)
+    if errors:
+        details = "; ".join(str(error) for error in errors)
+        raise MvsCleanupError(f"MVS cleanup failed: {details}")
+
+
+def _live_device_id() -> str | None:
+    """Check the open handle under _sdk_lock, never enumerate to infer a connection."""
+    global _active_camera
+    if _active_camera is None:
+        return None
+    device_id, camera = _active_camera
+    if camera.MV_CC_IsDeviceConnected():
+        if _stream and not _stream.running:
+            _stop_grabbing_locked(camera)
+        return device_id
+    try:
+        _release(camera, opened=True)
+    finally:
+        _active_camera = None
+    return None
+
+
+def connected_device_id() -> str | None:
+    with _sdk_lock:
+        return _live_device_id()
+
+
+def connect_device(device_id: str) -> None:
+    """Open one enumerated camera without starting acquisition."""
+    global _active_camera
+    with _sdk_lock:
+        info = _device_info_by_id.get(device_id)
+        if info is None:
+            raise LookupError("Camera is no longer present in the latest scan")
+
+        active_id = _live_device_id()
+        if active_id is not None:
+            if active_id != device_id:
+                raise ValueError("Another camera is already connected")
+            return
+
+        sdk = _get_sdk()
+        camera = sdk.MvCamera()
+        _check(camera.MV_CC_CreateHandle(info), "MV_CC_CreateHandle")
+        opened = False
+        try:
+            _check(camera.MV_CC_OpenDevice(sdk.MV_ACCESS_Exclusive, 0), "MV_CC_OpenDevice")
+            opened = True
+            if not camera.MV_CC_IsDeviceConnected():
+                raise RuntimeError("MV_CC_IsDeviceConnected returned false")
+            if info.nTLayerType == sdk.MV_GIGE_DEVICE:
+                size = camera.MV_CC_GetOptimalPacketSize()
+                # The SDK wrapper also returns unsigned error codes here.
+                if 0 < size <= 65535:
+                    logger.info("Optimal GigE packet size: %d bytes.", size)
+                else:
+                    logger.warning("GigE packet size unavailable (0x%08X).", size & 0xFFFFFFFF)
+        except Exception as exc:
+            try:
+                _release(camera, opened)
+            except Exception as cleanup_error:
+                raise RuntimeError(f"{exc}; {cleanup_error}") from exc
+            raise
+        _active_camera = device_id, camera
+
+
+def _read_latest(camera, sdk) -> Frame | None:
+    frame = sdk.MV_FRAME_OUT()
+    result = camera.MV_CC_GetImageBuffer(frame, 150) & 0xFFFFFFFF
+    if result in (sdk.MV_E_NODATA, sdk.MV_E_ABNORMAL_IMAGE):
+        return None
+    _check(result, "MV_CC_GetImageBuffer")
+    try:
+        info = frame.stFrameInfo
+        width, height = info.nExtendWidth or info.nWidth, info.nExtendHeight or info.nHeight
+        size = info.nFrameLenEx or info.nFrameLen
+        if not frame.pBufAddr or not width or not height or not size or size > 0xFFFFFFFF:
+            raise RuntimeError("Invalid MVS image buffer")
+        if info.nLostPacket:
+            return None
+        timestamp = time.time_ns() // 1_000_000
+        count = width * height
+        pixel_type = info.enPixelType
+        fmt = {
+            sdk.PixelType_Gvsp_Mono8: "mono8",
+            sdk.PixelType_Gvsp_RGB8_Packed: "rgb8",
+            sdk.PixelType_Gvsp_BGR8_Packed: "bgr8",
+        }.get(pixel_type)
+        if fmt:
+            length = count if fmt == "mono8" else count * 3
+            if size < length:
+                raise RuntimeError("Incomplete MVS pixel buffer")
+            pixels = ctypes.string_at(frame.pBufAddr, length)
+        else:
+            # Bayer and higher bit depths need an SDK pixel conversion for the browser.
+            if count > size * 8 or count * 3 > 0xFFFFFFFF:
+                raise RuntimeError("Invalid MVS conversion dimensions")
+            output = (ctypes.c_ubyte * (count * 3))()
+            params = sdk.MV_CC_PIXEL_CONVERT_PARAM_EX(
+                nWidth=width, nHeight=height, enSrcPixelType=pixel_type,
+                pSrcData=frame.pBufAddr, nSrcDataLen=size, enDstPixelType=sdk.PixelType_Gvsp_RGB8_Packed,
+                pDstBuffer=output, nDstBufferSize=len(output),
+            )
+            _check(camera.MV_CC_ConvertPixelTypeEx(params), "MV_CC_ConvertPixelTypeEx")
+            if params.nDstLen != len(output):
+                raise RuntimeError("Incomplete MVS converted image")
+            fmt, pixels = "rgb8", bytes(output)
+        return Frame(info.nFrameNum, timestamp, width, height, fmt, pixels)
+    finally:
+        _check(camera.MV_CC_FreeImageBuffer(frame), "MV_CC_FreeImageBuffer")
+
+
+def set_streaming(device_id: str, enabled: bool) -> None:
+    global _stream
+    with _sdk_lock:
+        if _live_device_id() != device_id or _active_camera is None:
+            raise ValueError("The requested camera is not connected")
+        _, camera = _active_camera
+        if not enabled:
+            _stop_grabbing_locked(camera)
+            return
+        if _stream is not None:
+            return
+        sdk = _get_sdk()
+        _check(camera.MV_CC_SetGrabStrategy(sdk.MV_GrabStrategy_LatestImagesOnly), "MV_CC_SetGrabStrategy")
+        session = StreamRuntime(device_id, lambda: _read_latest(camera, sdk))
+        _check(camera.MV_CC_StartGrabbing(), "MV_CC_StartGrabbing")
+        try:
+            session.start()
+        except Exception:
+            _check(camera.MV_CC_StopGrabbing(), "MV_CC_StopGrabbing")
+            raise
+        _stream = session
+
+
+def disconnect_device(device_id: str) -> None:
+    """Release only the requested camera, keeping MVS and the scan cache ready."""
+    global _active_camera
+    with _sdk_lock:
+        if _active_camera is None:
+            return
+        active_id, camera = _active_camera
+        if device_id != active_id:
+            raise ValueError("Another camera is connected")
+        try:
+            _release(camera, opened=True)
+        finally:
+            _active_camera = None
+
+
+def close_sdk() -> None:
+    global _sdk, _active_camera
+    with _sdk_lock:
+        errors = []
+        try:
+            if _active_camera is not None:
+                _, camera = _active_camera
+                try:
+                    _release(camera, opened=True)
+                except Exception as exc:
+                    errors.append(exc)
+                finally:
+                    _active_camera = None
+        finally:
+            _device_info_by_id.clear()
+            if _sdk is not None:
+                try:
+                    _check(_sdk.MvCamera.MV_CC_Finalize(), "MV_CC_Finalize")
+                except Exception as exc:
+                    errors.append(exc)
+                _sdk = None
+        if errors:
+            details = "; ".join(str(error) for error in errors)
+            raise RuntimeError(f"MVS shutdown failed: {details}")

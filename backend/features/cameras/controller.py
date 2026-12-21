@@ -1,0 +1,111 @@
+import asyncio
+
+from fastapi import HTTPException, Response, WebSocket, WebSocketDisconnect
+
+from ...exceptions import AppError
+from .errors import CameraConflictError, CameraNotFoundError
+from .schemas import (
+    CameraConnectionStatus, CameraSummary, ConnectDeviceRequest, ConnectDeviceResponse, DeviceRequest,
+)
+from .service import camera_service
+
+
+async def scan_camera_devices() -> list[CameraSummary]:
+    """Scan for GigE and USB3 cameras without opening them."""
+    try:
+        return await camera_service.scan_devices()
+    except (ImportError, OSError, RuntimeError) as exc:
+        raise HTTPException(status_code=503, detail="Hikrobot MVS camera discovery failed.") from exc
+
+
+async def get_camera_connection_status(response: Response) -> CameraConnectionStatus:
+    """Return the current MVS connection without scanning or opening a camera."""
+    response.headers["Cache-Control"] = "no-store"
+    try:
+        return await camera_service.connection_status()
+    except (OSError, RuntimeError) as exc:
+        raise HTTPException(status_code=503, detail="Camera connection status unavailable.") from exc
+
+
+async def connect_camera_device(request: ConnectDeviceRequest) -> ConnectDeviceResponse:
+    """Submit one complete scan result to open the camera without starting a stream."""
+    try:
+        status = await camera_service.connect_device(request)
+    except CameraNotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except CameraConflictError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    except (ImportError, OSError, RuntimeError) as exc:
+        failure = ConnectDeviceResponse(device_id=request.device_id, connected=False, message="Camera connection failed")
+        raise AppError(503, failure.message, data=failure) from exc
+    return ConnectDeviceResponse(device_id=request.device_id, connected=True, streaming=status.streaming,
+                                 message="Camera connected")
+
+
+async def disconnect_camera_device(request: DeviceRequest) -> CameraConnectionStatus:
+    """Close the specified camera without clearing the device list."""
+    try:
+        return await camera_service.disconnect_device(request.device_id)
+    except CameraConflictError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    except (OSError, RuntimeError) as exc:
+        raise HTTPException(status_code=503, detail="Camera disconnection failed.") from exc
+
+
+async def _set_streaming(request: DeviceRequest, enabled: bool) -> CameraConnectionStatus:
+    try:
+        return await camera_service.set_streaming(request.device_id, enabled)
+    except CameraConflictError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    except (OSError, RuntimeError) as exc:
+        raise HTTPException(status_code=503, detail="Camera stream operation failed.") from exc
+
+
+async def start_camera_stream(request: DeviceRequest) -> CameraConnectionStatus:
+    return await _set_streaming(request, True)
+
+
+async def stop_camera_stream(request: DeviceRequest) -> CameraConnectionStatus:
+    return await _set_streaming(request, False)
+
+
+async def stream_camera_frames(websocket: WebSocket) -> None:
+    """One request per rendered frame. A viewer never queues work on the camera thread."""
+    origin = websocket.headers.get("origin")
+    scheme = "https" if websocket.url.scheme == "wss" else "http"
+    if origin is not None and origin != f"{scheme}://{websocket.headers.get('host')}":
+        await websocket.close(code=1008)
+        return
+    stream = camera_service.current_stream()
+    await websocket.accept()
+    if not stream or websocket.query_params.get("device_id") != stream.device_id:
+        await websocket.close(code=1008)
+        return
+    revision = 0
+    try:
+        while stream.running:
+            try:
+                message = await asyncio.wait_for(websocket.receive(), timeout=1)
+            except asyncio.TimeoutError:
+                continue  # Notice Stop even when a viewer no longer requests frames.
+            if message["type"] == "websocket.disconnect":
+                return
+            if message.get("text") != "next":
+                await websocket.close(code=1008)
+                return
+            revision, frame = await asyncio.to_thread(stream.wait_next, revision)
+            if not stream.running:
+                break
+            if frame is None:
+                await websocket.send_json({"type": "waiting"})
+                continue
+            await websocket.send_json({
+                "type": "frame", "device_id": stream.device_id, "stream_epoch": stream.epoch,
+                "frame_index": frame.frame_index, "captured_at_unix_ms": frame.captured_at_unix_ms,
+                "width": frame.width, "height": frame.height, "pixel_format": frame.pixel_format,
+            })
+            await websocket.send_bytes(frame.pixels)
+            del frame  # Release this viewer's reference before it asks for another image.
+        await websocket.close()
+    except WebSocketDisconnect:
+        return

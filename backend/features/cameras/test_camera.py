@@ -1,0 +1,604 @@
+import asyncio
+import ctypes
+import json
+import unittest
+from dataclasses import asdict
+from ipaddress import IPv4Address
+from threading import Event
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, Mock, call, patch
+
+from main import app
+from vendor.hikrobot_mvs.MvImport import CameraParams_header as camera_types
+from vendor.hikrobot_mvs.MvImport import MvErrorDefine_const as sdk_errors
+from ...socket import socket_server
+from . import controller, mvs, tasks
+from .router import camera_router
+from .schemas import ConnectDeviceRequest
+from .service import CameraService, camera_service
+from .stream_runtime import Frame
+
+
+async def camera_request(payload=None, action=None):
+    """Run FastAPI in process, without starting the real SDK auto-scan."""
+    scan = payload is None
+    scope = {
+        "type": "http", "method": "GET" if scan else "POST", "query_string": b"",
+        "path": "/api/camera/" + (action or ("scan-devices" if scan else "connect-device")),
+        "headers": [(b"content-type", b"application/json")],
+    }
+    receive = AsyncMock(return_value={"type": "http.request", "body": json.dumps(payload).encode()})
+    send = AsyncMock()
+    await app(scope, receive, send)
+    start, body = [event.args[0] for event in send.await_args_list]
+    return start["status"], json.loads(body["body"])
+
+
+class CameraConnectTests(unittest.IsolatedAsyncioTestCase):
+    async def asyncSetUp(self):
+        rows = (camera_types.MV_CC_DEVICE_INFO * 3)()
+        for i, layer in enumerate((camera_types.MV_GIGE_DEVICE, camera_types.MV_GENTL_GIGE_DEVICE)):
+            rows[i].nTLayerType = layer
+            rows[i].nMacAddrLow = i + 1
+            rows[i].SpecialInfo.stGigEInfo.nCurrentIp = int(IPv4Address("192.0.2.1")) + i
+        rows[2].nTLayerType = camera_types.MV_USB_DEVICE
+        rows[2].SpecialInfo.stUsb3VInfo.chSerialNumber[:2] = b"U1"
+
+        def scan(mask, devices):
+            devices.nDeviceNum = len(rows)
+            for i, row in enumerate(rows):
+                devices.pDeviceInfo[i] = ctypes.pointer(row)
+            return 0
+
+        self.factory = Mock()
+        self.factory.MV_CC_EnumDevices.side_effect = scan
+        self.factory.MV_CC_Finalize.return_value = 0
+        self.camera = self.factory.return_value
+        self.camera.MV_CC_CreateHandle.return_value = 0
+        self.camera.MV_CC_OpenDevice.return_value = 0
+        self.camera.MV_CC_IsDeviceConnected.return_value = True
+        self.camera.MV_CC_GetOptimalPacketSize.return_value = 1500
+        self.camera.MV_CC_SetGrabStrategy.return_value = 0
+        self.camera.MV_CC_StartGrabbing.return_value = 0
+        self.camera.MV_CC_StopGrabbing.return_value = 0
+        self.camera.MV_CC_FreeImageBuffer.return_value = 0
+        self.camera.MV_CC_CloseDevice.return_value = 0
+        self.camera.MV_CC_DestroyHandle.return_value = 0
+        for fixture in (
+            patch.object(controller, "camera_service", CameraService()),
+            patch.object(camera_types, "MvCamera", self.factory, create=True),
+            patch.multiple(camera_types, create=True, MV_E_CALLORDER=sdk_errors.MV_E_CALLORDER,
+                           MV_E_NODATA=sdk_errors.MV_E_NODATA, MV_E_ABNORMAL_IMAGE=sdk_errors.MV_E_ABNORMAL_IMAGE),
+            patch.multiple(mvs, _sdk=camera_types, _active_camera=None, _stream=None, _device_info_by_id={}),
+        ):
+            fixture.start()
+            self.addCleanup(fixture.stop)
+        self.addCleanup(mvs.close_sdk)
+        status, devices = await camera_request()
+        self.assertEqual(status, 200)
+        self.gige, self.gentl, self.usb = devices
+
+    async def test_latest_only_acquisition_releases_buffers_and_preserves_connection_on_stop(self):
+        request = {"device_id": self.gige["device_id"]}
+        self.assertEqual((await camera_request(request, "start-stream"))[0], 409)
+        self.assertEqual((await camera_request(self.gige))[0], 200)
+        pixels = (ctypes.c_ubyte * 2)()
+        captured = Event()
+        frames = iter((101, 102, 103))
+
+        def read(frame, timeout):
+            number = next(frames, None)
+            if number is None:
+                captured.set()
+                Event().wait(timeout / 1000)
+                return sdk_errors.MV_E_NODATA
+            pixels[:] = [number, 7]
+            frame.pBufAddr = pixels
+            info = frame.stFrameInfo
+            info.nWidth, info.nHeight, info.nFrameLen = 2, 1, 2
+            info.enPixelType, info.nFrameNum = camera_types.PixelType_Gvsp_Mono8, number
+            return 0
+
+        def free(_):
+            pixels[:] = [0, 0]
+            return 0
+
+        self.camera.MV_CC_GetImageBuffer.side_effect = read
+        self.camera.MV_CC_FreeImageBuffer.side_effect = free
+        running = dict(request, connected=True, streaming=True)
+        with patch.object(socket_server, "emit", new_callable=AsyncMock) as emit:
+            for _ in range(2):
+                self.assertEqual(await camera_request(request, "start-stream"), (200, running))
+            self.assertTrue(await asyncio.to_thread(captured.wait, 2))
+            self.camera.MV_CC_SetGrabStrategy.assert_called_once_with(camera_types.MV_GrabStrategy_LatestImagesOnly)
+            self.camera.MV_CC_StartGrabbing.assert_called_once()
+            self.assertEqual(self.camera.MV_CC_FreeImageBuffer.call_count, 3)
+            self.assertEqual(await camera_request(action="connection-status"), (200, running))
+            stream = controller.camera_service.current_stream()
+            revision, frame = stream.wait_next(0)
+            self.assertEqual((revision, frame.frame_index, frame.pixels), (3, 103, bytes([103, 7])))
+            for action in ("stop-stream", "disconnect-device"):
+                self.assertEqual((await camera_request({"device_id": "other"}, action))[0], 409)
+                self.assertTrue(stream.running)
+            for _ in range(2):
+                self.assertEqual(await camera_request(request, "stop-stream"), (200, dict(running, streaming=False)))
+            self.assertIsNone(stream.wait_next(0)[1])
+            self.camera.MV_CC_StopGrabbing.assert_called_once()
+            self.camera.MV_CC_CloseDevice.assert_not_called()
+            self.assertEqual(emit.await_args_list, [
+                call("camera-connection", running, to=None),
+                call("camera-connection", dict(running, streaming=False), to=None),
+            ])
+
+    async def test_stream_stops_before_handle_release_and_ignores_stale_sessions(self):
+        request = {"device_id": self.gige["device_id"]}
+        self.camera.MV_CC_GetImageBuffer.side_effect = lambda *_: Event().wait(0.01) or sdk_errors.MV_E_NODATA
+        for action in ("disconnect", "loss", "shutdown"):
+            self.camera.MV_CC_IsDeviceConnected.return_value = True
+            self.assertEqual((await camera_request(self.gige))[0], 200)
+            self.assertEqual((await camera_request(request, "start-stream"))[0], 200)
+            session = controller.camera_service.current_stream()
+            self.assertTrue(session.running)
+            if action == "loss":
+                self.camera.MV_CC_IsDeviceConnected.return_value = False
+                self.assertFalse((await controller.camera_service.refresh_connection_status()).streaming)
+            elif action == "shutdown":
+                controller.camera_service.shutdown()
+            else:
+                self.assertEqual((await camera_request(request, "disconnect-device"))[0], 200)
+            self.assertFalse(session.running)
+            self.assertIsNone(controller.camera_service.current_stream())
+            self.assertEqual(self.camera.method_calls[-3:], [
+                call.MV_CC_StopGrabbing(), call.MV_CC_CloseDevice(), call.MV_CC_DestroyHandle(),
+            ])
+
+    async def test_bad_frame_frees_sdk_buffer_and_failed_start_keeps_handle(self):
+        request = {"device_id": self.gige["device_id"]}
+        self.assertEqual((await camera_request(self.gige))[0], 200)
+        with patch.object(self.camera.MV_CC_StartGrabbing, "return_value", 1):
+            self.assertEqual((await camera_request(request, "start-stream"))[0], 503)
+        self.assertIsNone(controller.camera_service.current_stream())
+        self.camera.MV_CC_GetImageBuffer.return_value = 0
+        with self.assertRaisesRegex(RuntimeError, "Invalid MVS"):
+            mvs._read_latest(self.camera, camera_types)
+        self.camera.MV_CC_FreeImageBuffer.assert_called_once()
+        self.camera.MV_CC_CloseDevice.assert_not_called()
+
+    async def test_connect_once_using_scan_copy_and_release_on_shutdown(self):
+        info = mvs._device_info_by_id[self.gige["device_id"]]
+        results = await asyncio.gather(camera_request(self.gige), camera_request(self.gige))
+        self.assertEqual(results, [(200, {
+            "device_id": self.gige["device_id"], "connected": True,
+            "streaming": False, "message": "Camera connected",
+        })] * 2)
+        self.factory.MV_CC_EnumDevices.assert_called_once()
+        self.factory.assert_called_once_with()
+        self.assertEqual(self.camera.method_calls, [
+            call.MV_CC_CreateHandle(info), call.MV_CC_OpenDevice(camera_types.MV_ACCESS_Exclusive, 0),
+            call.MV_CC_IsDeviceConnected(), call.MV_CC_GetOptimalPacketSize(), call.MV_CC_IsDeviceConnected(),
+        ])
+        self.assertEqual((await camera_request(self.usb))[0], 409)
+        self.camera.MV_CC_CloseDevice.assert_not_called()
+        controller.camera_service.shutdown()
+        self.assertEqual(self.factory.mock_calls[-3:], [
+            call().MV_CC_CloseDevice(), call().MV_CC_DestroyHandle(), call.MV_CC_Finalize(),
+        ])
+
+    async def test_disconnect_releases_once_and_allows_switching_without_rescan(self):
+        payload = {"device_id": self.gige["device_id"]}
+        offline = {"connected": False, "device_id": None, "streaming": False}
+        self.assertEqual((await camera_request(self.gige))[0], 200)
+        with patch.object(socket_server, "emit", new_callable=AsyncMock) as emit:
+            results = await asyncio.gather(
+                camera_request(payload, "disconnect-device"), camera_request(payload, "disconnect-device"),
+            )
+            self.assertEqual(results, [(200, offline)] * 2)
+            self.assertEqual(await camera_request(action="connection-status"), (200, offline))
+            emit.assert_awaited_once_with("camera-connection", offline, to=None)
+        self.assertEqual(self.camera.method_calls[-2:], [call.MV_CC_CloseDevice(), call.MV_CC_DestroyHandle()])
+        self.camera.MV_CC_DestroyHandle.assert_called_once()
+        self.assertEqual((await camera_request(self.usb))[0], 200)
+        self.factory.MV_CC_EnumDevices.assert_called_once()
+        self.factory.MV_CC_Finalize.assert_not_called()
+
+    async def test_disconnect_rejects_invalid_and_stale_requests(self):
+        self.assertEqual((await camera_request(self.usb))[0], 200)
+        for data in ({}, {"device_id": " "}, {"device_id": "x" * 129}, self.usb):
+            self.assertEqual((await camera_request(data, "disconnect-device"))[0], 422)
+        stale = {"device_id": self.gige["device_id"]}
+        self.assertEqual((await camera_request(stale, "disconnect-device"))[0], 409)
+        self.assertEqual(mvs.connected_device_id(), self.usb["device_id"])
+        self.camera.MV_CC_CloseDevice.assert_not_called()
+        self.camera.MV_CC_DestroyHandle.assert_not_called()
+
+    async def test_disconnect_reports_sdk_errors_and_retires_the_handle(self):
+        for operation in ("MV_CC_CloseDevice", "MV_CC_DestroyHandle"):
+            self.assertEqual((await camera_request(self.usb))[0], 200)
+            self.camera.reset_mock()
+            with (
+                self.subTest(operation=operation),
+                patch.object(getattr(self.camera, operation), "return_value", 1),
+                self.assertLogs("uvicorn.hik", level="ERROR"),
+            ):
+                payload = {"device_id": self.usb["device_id"]}
+                self.assertEqual((await camera_request(payload, "disconnect-device"))[0], 503)
+                self.assertEqual(self.camera.method_calls, [call.MV_CC_CloseDevice(), call.MV_CC_DestroyHandle()])
+                self.assertIsNone(mvs.connected_device_id())
+
+    async def test_disconnect_reports_both_cleanup_errors_without_masking_either(self):
+        self.assertEqual((await camera_request(self.usb))[0], 200)
+        self.camera.reset_mock()
+        with (
+            patch.object(self.camera.MV_CC_CloseDevice, "return_value", 1),
+            patch.object(self.camera.MV_CC_DestroyHandle, "return_value", 2),
+            self.assertLogs("uvicorn.hik", level="ERROR") as logs,
+        ):
+            status, body = await camera_request(
+                {"device_id": self.usb["device_id"]}, "disconnect-device",
+            )
+        self.assertEqual(status, 503)
+        self.assertIn("MV_CC_CloseDevice", logs.output[0])
+        self.assertIn("MV_CC_DestroyHandle", logs.output[0])
+        self.assertEqual(self.camera.method_calls, [
+            call.MV_CC_CloseDevice(), call.MV_CC_DestroyHandle(),
+        ])
+        self.assertIsNone(mvs._active_camera)
+        self.assertEqual(body["error"]["message"], "Camera disconnection failed.")
+
+    async def test_invalid_unknown_and_stale_summaries_never_open(self):
+        for data, status in [
+            ({"device_id": self.gige["device_id"]}, 422),
+            (dict(self.gige, device_id=None), 422),
+            (dict(self.gige, device_id="  "), 422),
+            (dict(self.gige, id=0), 422),
+            (dict(self.gige, device_id="missing"), 404),
+            (dict(self.gige, ip="192.0.2.99"), 409),
+            (dict(self.gige, manufacturer="changed"), 409),
+        ]:
+            with self.subTest(data=data):
+                self.assertEqual((await camera_request(data))[0], status)
+        self.factory.assert_not_called()
+
+    async def test_create_open_and_connection_failures_release_only_acquired_resources(self):
+        for operation, result, cleanup in [
+            ("MV_CC_CreateHandle", 0x80000000, []),
+            ("MV_CC_OpenDevice", 0x80000203, [call.MV_CC_DestroyHandle()]),
+            ("MV_CC_IsDeviceConnected", False, [call.MV_CC_CloseDevice(), call.MV_CC_DestroyHandle()]),
+        ]:
+            self.camera.reset_mock()
+            with self.subTest(operation=operation), patch.object(self.camera, operation, return_value=result), \
+                    self.assertLogs("uvicorn.hik", level="ERROR") as logs:
+                self.assertEqual(await camera_request(self.usb), (503, {
+                    "success": False, "error": {"code": "HTTP_503", "message": "Camera connection failed"},
+                    "detail": "Camera connection failed",
+                    "device_id": self.usb["device_id"], "connected": False,
+                    "streaming": False, "message": "Camera connection failed",
+                }))
+                self.assertEqual(len(logs.records), 1)
+                self.assertIsNone(logs.records[0].exc_info)
+                self.assertIn("POST /api/camera/connect-device | 503", logs.output[0])
+                self.assertIn(operation, logs.output[0])
+                self.assertIsNone(mvs._active_camera)
+                self.assertEqual([c for c in self.camera.method_calls if c[0] in
+                                  ("MV_CC_CloseDevice", "MV_CC_DestroyHandle")], cleanup)
+
+    async def test_usb_and_gentl_skip_packet_probe_and_recover_after_link_loss(self):
+        self.assertEqual((await camera_request(self.usb))[0], 200)
+        self.camera.MV_CC_IsDeviceConnected.side_effect = [False, True]
+        self.assertEqual((await camera_request(self.gentl))[0], 200)
+        self.camera.MV_CC_CloseDevice.assert_called_once()
+        self.camera.MV_CC_DestroyHandle.assert_called_once()
+        self.camera.MV_CC_GetOptimalPacketSize.assert_not_called()
+        self.camera.MV_CC_StartGrabbing.assert_not_called()
+
+    async def test_status_replays_on_join_and_broadcasts_only_changes_without_scanning(self):
+        await self._test_status_replays(controller.camera_service)
+
+    async def _test_status_replays(self, service):
+        offline = {"connected": False, "device_id": None, "streaming": False}
+        online = {**offline, "connected": True, "device_id": self.gige["device_id"]}
+        with patch.object(socket_server, "emit", new_callable=AsyncMock) as emit:
+            self.assertEqual(await camera_request(action="connection-status"), (200, offline))
+            self.factory.assert_not_called()
+            await service._events.publish_connection(await service.connection_status(), "first-tab")
+            emit.assert_awaited_once_with("camera-connection", offline, to="first-tab")
+            self.assertEqual((await camera_request(self.gige))[0], 200)
+            emit.assert_awaited_with("camera-connection", online, to=None)
+            self.assertEqual(await camera_request(action="connection-status"), (200, online))
+            await service._events.publish_connection(await service.connection_status(), "new-tab")
+            emit.assert_awaited_with("camera-connection", online, to="new-tab")
+            self.assertEqual(emit.await_count, 3)
+            self.camera.MV_CC_IsDeviceConnected.return_value = False
+            await service._events.publish_connection(await service.connection_status())
+            emit.assert_awaited_with("camera-connection", offline, to=None)
+            self.assertEqual(await camera_request(action="connection-status"), (200, offline))
+            self.assertEqual(emit.await_count, 4)
+            self.camera.MV_CC_CloseDevice.assert_called_once()
+            self.camera.MV_CC_DestroyHandle.assert_called_once()
+            self.factory.MV_CC_EnumDevices.assert_called_once()
+            self.camera.MV_CC_OpenDevice.assert_called_once()
+
+    async def test_connection_monitor_publishes_link_loss_without_scanning(self):
+        service = controller.camera_service
+        offline = {"connected": False, "device_id": None, "streaming": False}
+        self.assertEqual((await camera_request(self.gige))[0], 200)
+        self.camera.MV_CC_IsDeviceConnected.return_value = False
+        with patch.object(socket_server, "emit", new_callable=AsyncMock) as emit:
+            status = await service.refresh_connection_status()
+        self.assertEqual(status.model_dump(), offline)
+        emit.assert_awaited_once_with("camera-connection", offline, to=None)
+        self.camera.MV_CC_CloseDevice.assert_called_once()
+        self.camera.MV_CC_DestroyHandle.assert_called_once()
+        self.factory.MV_CC_EnumDevices.assert_called_once()
+
+
+class CameraWebSocketTests(unittest.IsolatedAsyncioTestCase):
+    async def test_stream_sends_frame_metadata_then_pixels_for_each_pull(self):
+        scope = {
+            "type": "websocket", "scheme": "ws", "path": "/ws/camera/stream",
+            "query_string": b"device_id=cam", "headers": [(b"host", b"localhost"), (b"origin", b"http://localhost")],
+        }
+        stream = Mock(device_id="cam", epoch=123, running=True)
+        stream.wait_next.side_effect = [
+            (1, Frame(162, 1700000000000, 2, 1, "mono8", b"\x01\x02")),
+            (1, None),
+            (4, Frame(165, 1700000000100, 2, 1, "mono8", b"\x03\x04")),
+        ]
+        send = AsyncMock()
+
+        async def client():
+            yield {"type": "websocket.connect"}
+            for count in (1, 3, 4):
+                self.assertEqual(send.await_count, count)
+                yield {"type": "websocket.receive", "text": "next"}
+            yield {"type": "websocket.disconnect", "code": 1000}
+
+        with patch.object(controller.camera_service, "current_stream", return_value=stream):
+            await asyncio.wait_for(app(scope, client().__anext__, send), timeout=2)
+
+        accepted, header1, pixels1, waiting, header2, pixels2 = (event.args[0] for event in send.await_args_list)
+        self.assertEqual(accepted["type"], "websocket.accept")
+        self.assertEqual(stream.wait_next.call_args_list, [call(0), call(1), call(1)])
+        common = {"type": "frame", "device_id": "cam", "stream_epoch": 123, "width": 2, "height": 1, "pixel_format": "mono8"}
+        self.assertEqual(json.loads(header1["text"]), dict(common, frame_index=162, captured_at_unix_ms=1700000000000))
+        self.assertEqual(pixels1, {"type": "websocket.send", "bytes": b"\x01\x02"})
+        self.assertEqual(json.loads(waiting["text"]), {"type": "waiting"})
+        self.assertEqual(json.loads(header2["text"]), dict(common, frame_index=165, captured_at_unix_ms=1700000000100))
+        self.assertEqual(pixels2, {"type": "websocket.send", "bytes": b"\x03\x04"})
+
+
+class CameraAutoScanTests(unittest.IsolatedAsyncioTestCase):
+    async def test_auto_scan_retries_then_stops_before_sdk_shutdown(self):
+        loop = asyncio.get_running_loop()
+        scanned = asyncio.Event()
+        calls = []
+
+        def scan():
+            calls.append("scan")
+            if len(calls) == 1:
+                raise OSError("SDK unavailable")
+            loop.call_soon_threadsafe(scanned.set)
+            return []
+
+        with (
+            patch.object(tasks, "SCAN_INTERVAL_SECONDS", 0.05),
+            patch.object(mvs, "enumerate_devices", scan),
+            patch.object(mvs, "close_sdk", lambda: calls.append("shutdown")),
+            self.assertLogs("uvicorn.hik", level="WARNING"),
+        ):
+            async with app.router.lifespan_context(app):
+                await asyncio.wait_for(scanned.wait(), timeout=2)
+        self.assertEqual(calls, ["scan", "scan", "shutdown"])
+
+
+class CameraApiTests(unittest.IsolatedAsyncioTestCase):
+    def test_camera_scan_route(self):
+        schema = app.openapi()
+        paths = schema["paths"]
+        self.assertEqual(paths["/api/camera/scan-devices"]["get"]["operationId"], "scan_camera_devices")
+        self.assertEqual(paths["/api/camera/connect-device"]["post"]["operationId"], "connect_camera_device")
+        self.assertEqual(paths["/api/camera/disconnect-device"]["post"]["operationId"], "disconnect_camera_device")
+        self.assertIn("device_id", schema["components"]["schemas"]["CameraSummary"]["properties"])
+        self.assertNotIn("/api/camera", paths)
+        self.assertNotIn("/api/cameras", paths)
+        route, = [
+            route for route in camera_router.routes
+            if route.path == "/camera/scan-devices" and "GET" in route.methods
+        ]
+        self.assertIs(route.endpoint, controller.scan_camera_devices)
+
+    async def test_discovery_groups_interfaces_but_keeps_distinct_cameras(self):
+        rows = (camera_types.MV_CC_DEVICE_INFO * 4)()
+        for row, mac, serial, model, interface in zip(rows, (1, 1, 2), (b"A", b"A", b"B"),
+                (b"First path", b"Nearby path", b"Other camera"), ("10.0.0.1", "192.168.1.8", "192.168.1.8")):
+            row.nTLayerType = camera_types.MV_GIGE_DEVICE
+            row.nMacAddrHigh = 0x00AB
+            row.nMacAddrLow = mac
+            data = row.SpecialInfo.stGigEInfo
+            data.chSerialNumber[:len(serial)] = serial
+            data.chModelName[:len(model)] = model
+            data.nCurrentIp = int(IPv4Address("192.168.1.20"))
+            data.nCurrentSubNetMask = int(IPv4Address("255.255.255.0"))
+            data.nNetExport = int(IPv4Address(interface))
+        rows[1].nTLayerType = camera_types.MV_GENTL_GIGE_DEVICE
+        gige = rows[1].SpecialInfo.stGigEInfo
+        gige.chUserDefinedName[:5] = b"Line1"
+        gige.chManufacturerName[:8] = b"Hikrobot"
+        gige.chDeviceVersion[:3] = b"1.2"
+        gige.nDefultGateWay = int(IPv4Address("192.168.1.1"))
+        rows[3].nTLayerType = camera_types.MV_USB_DEVICE
+        rows[3].SpecialInfo.stUsb3VInfo.chSerialNumber[:2] = b"S1"
+        rows[3].SpecialInfo.stUsb3VInfo.chModelName[:3] = b"USB"
+        rows[3].SpecialInfo.stUsb3VInfo.chDeviceVersion[:3] = b"2.3"
+        scans = iter((rows, (rows[3], rows[1]), ()))
+
+        def enumerate_devices(mask, devices):
+            self.assertEqual(mask, camera_types.MV_GIGE_DEVICE | camera_types.MV_GENTL_GIGE_DEVICE | camera_types.MV_USB_DEVICE)
+            current = next(scans)
+            devices.nDeviceNum = len(current)
+            for i, row in enumerate(current):
+                devices.pDeviceInfo[i] = ctypes.pointer(row)
+            return 0
+
+        sdk = SimpleNamespace(MvCamera=SimpleNamespace(MV_CC_EnumDevices=enumerate_devices),
+                              MV_CC_DEVICE_INFO=camera_types.MV_CC_DEVICE_INFO,
+                              MV_CC_DEVICE_INFO_LIST=camera_types.MV_CC_DEVICE_INFO_LIST,
+                              MV_GIGE_DEVICE=camera_types.MV_GIGE_DEVICE,
+                              MV_GENTL_GIGE_DEVICE=camera_types.MV_GENTL_GIGE_DEVICE,
+                              MV_USB_DEVICE=camera_types.MV_USB_DEVICE)
+        with patch.object(mvs, "_get_sdk", return_value=sdk):
+            near, other, usb = await controller.scan_camera_devices()
+            self.assertEqual(asdict(near), {
+                "device_id": "GigE:mac:00:AB:00:00:00:01",
+                "model": "Nearby path", "serial": "A", "ip": "192.168.1.20", "transport": "GigE",
+                "device_user": "Line1", "mac_address": "00:AB:00:00:00:01",
+                "subnet_mask": "255.255.255.0", "gateway": "192.168.1.1",
+                "manufacturer": "Hikrobot", "version": "1.2", "occupy_user": None,
+            })
+            self.assertEqual((other.serial, other.ip), ("B", near.ip))
+            self.assertNotEqual(near.device_id, other.device_id)
+            self.assertEqual(asdict(usb), {
+                "device_id": "USB3:serial:S1",
+                "model": "USB", "serial": "S1", "ip": None, "transport": "USB3",
+                "device_user": None, "mac_address": None, "subnet_mask": None, "gateway": None,
+                "manufacturer": None, "version": "2.3", "occupy_user": None,
+            })
+            gige.nCurrentIp = int(IPv4Address("192.168.1.30"))
+            cached = mvs._device_info_by_id[near.device_id].SpecialInfo.stGigEInfo
+            self.assertEqual(str(IPv4Address(cached.nCurrentIp)), near.ip)
+            self.assertEqual(str(IPv4Address(cached.nNetExport)), "192.168.1.8")
+            reordered, moved = await controller.scan_camera_devices()
+            self.assertEqual((reordered.device_id, moved.device_id), (usb.device_id, near.device_id))
+            self.assertEqual(moved.ip, "192.168.1.30")
+            self.assertNotIn(other.device_id, mvs._device_info_by_id)
+            self.assertEqual(await controller.scan_camera_devices(), [])
+            self.assertEqual(mvs._device_info_by_id, {})
+
+    def test_usb_guid_distinguishes_devices_and_ambiguous_ids_are_not_cached(self):
+        rows = (camera_types.MV_CC_DEVICE_INFO * 5)()
+        for row, guid, serial in zip(rows, (b"A", b"B", b"", b"", b""), (b"S", b"S", b"S", b"S", b"")):
+            row.nTLayerType = camera_types.MV_USB_DEVICE
+            data = row.SpecialInfo.stUsb3VInfo
+            data.chDeviceGUID[:len(guid)] = guid
+            data.chSerialNumber[:len(serial)] = serial
+
+        def enumerate_devices(mask, devices):
+            devices.nDeviceNum = len(rows)
+            for i, row in enumerate(rows):
+                devices.pDeviceInfo[i] = ctypes.pointer(row)
+            return 0
+
+        with (
+            patch.object(camera_types, "MvCamera", SimpleNamespace(MV_CC_EnumDevices=enumerate_devices), create=True),
+            patch.object(mvs, "_get_sdk", return_value=camera_types),
+            patch.object(mvs, "_device_info_by_id", {}),
+        ):
+            ids = [device.device_id for device in mvs.enumerate_devices()]
+            self.assertEqual(ids, ["USB3:guid:A", "USB3:guid:B", None, None, None])
+            self.assertEqual(set(mvs._device_info_by_id), set(ids[:2]))
+
+    async def test_route_uses_shared_camera_service(self):
+        with patch.object(camera_service, "scan_devices", return_value=[]) as scan:
+            self.assertEqual(await controller.scan_camera_devices(), [])
+            scan.assert_awaited_once_with()
+
+    async def test_sdk_failure_returns_service_unavailable(self):
+        with patch.object(mvs, "_get_sdk", side_effect=OSError("Missing bundled runtime")):
+            with self.assertLogs("uvicorn.hik", level="ERROR") as logs:
+                status, body = await camera_request()
+        self.assertEqual(status, 503)
+        self.assertEqual(body["error"]["code"], "HTTP_503")
+        self.assertIn("Missing bundled runtime", logs.output[0])
+        self.assertNotIn("Missing bundled runtime", json.dumps(body))
+
+    async def test_failed_broadcast_keeps_http_result_and_retries_after_a_single_client_replay(self):
+        service = CameraService()
+        with (
+            patch.object(controller, "camera_service", service),
+            patch.object(mvs, "enumerate_devices", return_value=[]),
+            patch.object(socket_server, "emit", side_effect=[RuntimeError("socket down"), None, None]) as emit,
+        ):
+            with self.assertLogs("uvicorn.hik", level="WARNING") as logs:
+                self.assertEqual(await camera_request(), (200, []))
+            self.assertIn("camera-devices", logs.output[0])
+            if service.current_devices() is not None:
+                await service._events.publish_devices(service.current_devices(), "new-tab")
+            self.assertEqual(await camera_request(), (200, []))
+            self.assertEqual(await camera_request(), (200, []))
+            self.assertEqual(emit.await_args_list, [
+                call("camera-devices", [], to=None),
+                call("camera-devices", [], to="new-tab"),
+                call("camera-devices", [], to=None),
+            ])
+
+    async def test_socket_join_replays_latest_list_and_live_status_without_scanning(self):
+        with (
+            patch.object(mvs, "enumerate_devices", return_value=[]) as scan,
+            patch.object(mvs, "connected_device_id", return_value=None),
+            patch.object(socket_server, "emit") as emit,
+        ):
+            await camera_service.scan_devices()
+            emit.reset_mock()
+            await socket_server.handlers["/"]["connect"]("new-tab", {})
+            scan.assert_called_once()
+            self.assertEqual(emit.await_args_list, [
+                call("camera-devices", [], to="new-tab"),
+                call("camera-connection", {"connected": False, "device_id": None, "streaming": False}, to="new-tab"),
+            ])
+
+    async def test_validation_does_not_echo_request_values(self):
+        with self.assertLogs("uvicorn.hik", level="WARNING"):
+            status, body = await camera_request({"device_id": {"token": "private-value"}}, "disconnect-device")
+        self.assertEqual(status, 422)
+        self.assertEqual(body["error"]["code"], "INVALID_REQUEST")
+        self.assertEqual(body["detail"][0]["loc"], ["body", "device_id"])
+        self.assertNotIn("private-value", json.dumps(body))
+
+    async def test_unexpected_error_is_private_and_reaches_server_logging(self):
+        scope = {"type": "http", "method": "GET", "path": "/api/camera/scan-devices",
+                 "query_string": b"", "headers": []}
+        send = AsyncMock()
+        with patch.object(camera_service, "scan_devices", side_effect=TypeError("private detail")):
+            with self.assertRaisesRegex(TypeError, "private detail"):
+                await app(scope, AsyncMock(), send)
+        start, response = [event.args[0] for event in send.await_args_list]
+        self.assertEqual(start["status"], 500)
+        self.assertEqual(json.loads(response["body"])["error"]["code"], "INTERNAL_ERROR")
+        self.assertNotIn(b"private detail", response["body"])
+
+    async def test_unexpected_lookup_error_is_not_reported_as_camera_not_found(self):
+        with patch.object(camera_service, "connect_device", side_effect=KeyError("internal_key")):
+            with self.assertRaisesRegex(KeyError, "internal_key"):
+                await controller.connect_camera_device(
+                    ConnectDeviceRequest(
+                        device_id="USB3:serial:S1", model="Camera", serial="S1", ip=None,
+                        transport="USB3", device_user=None, mac_address=None,
+                        subnet_mask=None, gateway=None, manufacturer=None, version=None, occupy_user=None,
+                    ),
+                )
+
+    async def test_device_list_emits_changes_and_replays_latest_success(self):
+        service = CameraService()
+        camera = mvs.CameraSummary(
+            device_id="USB3:serial:USB1",
+            model="Camera", serial="USB1", ip=None, transport="USB3",
+            device_user=None, mac_address=None, subnet_mask=None, gateway=None,
+            manufacturer=None, version=None, occupy_user=None,
+        )
+        with (
+            patch.object(mvs, "enumerate_devices", side_effect=[[camera], [camera], OSError(), []]),
+            patch.object(socket_server, "emit", new_callable=AsyncMock) as emit,
+        ):
+            if service.current_devices() is not None:
+                await service._events.publish_devices(service.current_devices(), "new-client")
+            emit.assert_not_awaited()
+            await service.scan_devices()
+            await service.scan_devices()
+            with self.assertRaises(OSError):
+                await service.scan_devices()
+            emit.assert_awaited_once_with("camera-devices", [asdict(camera)], to=None)
+            if service.current_devices() is not None:
+                await service._events.publish_devices(service.current_devices(), "new-client")
+            emit.assert_awaited_with("camera-devices", [asdict(camera)], to="new-client")
+            await service.scan_devices()
+            emit.assert_awaited_with("camera-devices", [], to=None)

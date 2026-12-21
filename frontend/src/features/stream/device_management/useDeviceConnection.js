@@ -1,0 +1,44 @@
+import { nextTick, onScopeDispose, ref } from 'vue'
+
+const MIN_CONNECTION_LOADING_MS = 1000
+
+export function useDeviceConnection(cameras) {
+  const connectionNotice = ref('')
+  let closeTimer
+  onScopeDispose(() => {
+    clearTimeout(closeTimer)
+    connectionNotice.value = ''
+  })
+
+  function connectionLabel(device) {
+    const name = `${device.model} ${device.ip || device.serial}`
+    if (device.selectionKey && device.device_id === cameras.connectingDeviceId) return `Connecting to ${name}`
+    if (device.selectionKey && device.device_id === cameras.disconnectingDeviceId) return `Disconnecting from ${name}`
+    if (device.selectionKey && device.device_id === cameras.connectedDeviceId) return `Disconnect ${name}`
+    return `Connect ${name}`
+  }
+
+  async function handleConnection(device) {
+    if (connectionNotice.value || cameras.connectionBusy) return
+    const disconnect = device.device_id === cameras.connectedDeviceId
+    const request = disconnect
+      ? cameras.requestDeviceDisconnection(device)
+      : cameras.requestDeviceConnection(device)
+    if (!cameras.connectionBusy) return request
+
+    const action = disconnect ? 'Disconnecting from' : 'Connecting to'
+    connectionNotice.value = `${action} ${device.model || device.serial || device.ip || device.device_id}`
+    await nextTick()
+    const earliestClose = performance.now() + MIN_CONNECTION_LOADING_MS
+    try {
+      return await request
+    } finally {
+      if (connectionNotice.value) {
+        const remaining = Math.ceil(earliestClose - performance.now())
+        closeTimer = setTimeout(() => { connectionNotice.value = '' }, Math.max(0, remaining))
+      }
+    }
+  }
+
+  return { handleConnection, connectionLabel, connectionNotice }
+}

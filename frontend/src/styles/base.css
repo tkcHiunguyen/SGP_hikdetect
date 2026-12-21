@@ -1,0 +1,24 @@
+@font-face {
+  font-family: 'Bai Jamjuree';
+  src: url('../assets/fonts/BaiJamjuree-Regular.ttf') format('truetype');
+  font-weight: 400;
+  font-display: swap;
+}
+
+@font-face {
+  font-family: 'Bai Jamjuree';
+  src: url('../assets/fonts/BaiJamjuree-Bold.ttf') format('truetype');
+  font-weight: 700;
+  font-display: swap;
+}
+
+:root {
+  font-family: var(--hk-font-family);
+  color: var(--hk-text);
+  transition: color var(--hk-motion-color);
+  font-synthesis: none;
+  text-rendering: optimizeLegibility;
+}
+
+* { box-sizing: border-box; }
+body { margin: 0; }

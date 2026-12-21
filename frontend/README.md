@@ -1,0 +1,119 @@
+# HIK Detect Web
+
+Frontend Vue 3, Vite và Tailwind CSS cho bản thử HIK Detect.
+
+## Cấu trúc
+
+- `src/App.vue` dùng khung chung `layouts/DesktopLayout.vue` để hiển thị các trang trong `src/pages/` và duy trì một kết nối Socket.IO suốt phiên.
+- `src/features/<trang>/<tính-năng>/` gom tính năng theo trang. `StreamPage.vue` ghép ba khối trong `features/stream/`. `device_management/` chứa danh sách, thông tin thiết bị, `useDeviceScan.js` và `useDeviceConnection.js`. `live_stream/` và `camera_settings/` hiện chứa khung xem ảnh và bảng điều khiển.
+- `src/stores/` chứa các store Pinia cho camera và bốn trang. `useCameraStore()` cung cấp `devices` và `selectedDevice` cho các trang. `useStreamStore()` giữ trạng thái sidebar khi chuyển trang.
+- Trong `src/services/camera/`, `cameraApi.js` gửi yêu cầu HTTP để quét, kết nối, ngắt kết nối và điều khiển stream. `cameraSocket.js` nhận danh sách và trạng thái qua Socket.IO. `cameraStreamSocket.js` nhận ảnh qua WebSocket.
+- `src/components/ui/` chứa các component UI dùng chung. Xem [danh sách component và trạng thái duyệt](ui-components.csv) để lọc theo trạng thái và kiểm tra nơi import trước khi dọn mã.
+
+Xem [quy tắc đặt tên](AGENTS.md#quy-tắc-đặt-tên) cho file, component, hàm và CSS. Ví dụ `device_management/useDeviceScan.js` xuất `useDeviceScan()`. Nút Refresh gọi `handleRefresh()` rồi chuyển yêu cầu cho `requestDeviceScan()` trong Pinia.
+
+## Danh sách camera
+
+| Thao tác | Luồng dữ liệu |
+| --- | --- |
+| Refresh | `DeviceList.vue` → `useDeviceScan.js` → `requestDeviceScan()` → `cameraApi.js` → `applyDevices(results, 'http')` |
+| Cập nhật từ server | `App.vue` → `cameraSocket.js` → `applyDevices(results, 'socket')` hoặc `applyConnectionStatus(status)` |
+| Chọn thẻ | `selectDevice(index)` → `selectedDevice` → `DeviceInformation.vue` |
+| Link | `useDeviceConnection.js` → `requestDeviceConnection()` hoặc `requestDeviceDisconnection()` → `cameraApi.js` |
+
+Backend quét ngay khi khởi động rồi theo chu kỳ 30 giây. Khi mở trang, Socket.IO gửi lại danh sách gần nhất nếu đã quét thành công. FE không tự gọi GET theo chu kỳ. Refresh thủ công cách nhau ít nhất 5 giây tính từ lúc bắt đầu quét. Trong lúc chờ, danh sách vẫn ở Pinia và giao diện chỉ hiện tiến trình quét.
+
+Nếu đã nhận danh sách hợp lệ qua Socket.IO trong lúc chờ GET, Pinia giữ danh sách đó. Lỗi quét chỉ ghi vào console. Một lần quét thành công trả `[]` sẽ xóa các thiết bị phát hiện trước đó.
+
+`rowIndex` là vị trí từng dòng trong `displayDevices`. `selectedDeviceIndex` bằng `-1` khi chưa chọn. Pinia dùng `selectionKey` để giữ lựa chọn khi thứ tự thay đổi. `DeviceList.vue` chuyển `rowIndex` và `selectionKey` thành `id` và `key` cho `AppSelectableList`. `connectedDeviceId` lưu `device_id` do backend xác nhận.
+
+`scanCooldownUntilMs` và `retryAtMs` dùng cùng mốc `performance.now()` để tính thời gian chờ. `lastUpdatedAtUnixMs` là thời điểm nhận danh sách theo `Date.now()`. Không so sánh trực tiếp hai loại mốc này.
+
+HTTP và Socket.IO dùng chung quy tắc kiểm tra ID. ID hợp lệ có tối đa 128 ký tự và phải có ít nhất một ký tự khác khoảng trắng. ID `null` hoặc trùng không dùng được để kết nối. Nếu backend cũ bỏ hẳn trường `device_id`, Pinia lưu `null` và chỉ dùng MAC hoặc serial kèm loại kết nối để giữ lựa chọn khi khóa đó duy nhất. IP chỉ là thông tin thiết bị.
+
+Nút Link gọi `handleConnection(device)` trên dòng được bấm. Pinia chỉ cho phép một yêu cầu kết nối hoặc ngắt kết nối tại một thời điểm. Dialog hiển thị tối thiểu 1 giây. Backend giữ một camera mở, cần ngắt camera hiện tại trước khi chuyển sang camera khác.
+
+- Khi chưa kết nối, `connectDevice()` gửi 12 trường từ lần quét qua `POST /api/camera/connect-device`, bỏ `rowIndex` và `selectionKey` của FE.
+- Khi bấm Link màu cam, `disconnectDevice()` chỉ gửi `device_id` qua `POST /api/camera/disconnect-device`. Pinia giữ danh sách và dòng đang chọn. Trạng thái mới từ Socket.IO được ưu tiên nếu HTTP trả về sau.
+
+### Khi camera biến mất khỏi danh sách
+
+Backend kiểm tra kết nối mỗi giây và phát `camera-connection` khi trạng thái thay đổi. Nếu lần quét mới thiếu camera đang mở hoặc có ID trùng, `displayDevices` giữ thẻ Connected từ bản ghi duy nhất gần nhất trong phiên. Thẻ này chỉ cho phép Disconnect. Dù `devices` rỗng, người dùng vẫn có thể chọn và ngắt camera trên thẻ giữ lại.
+
+Chuyển trang giữ nguyên Pinia. Mất Socket.IO sẽ xóa trạng thái kết nối và thẻ giữ riêng. Các dòng trong danh sách quét vẫn còn. Khi tải lại trang, Pinia khởi tạo lại và nhận trạng thái từ backend. Nếu lúc đó danh sách thiếu camera đang mở, chỉ có ID nên FE chưa dựng lại được thẻ. Có thể dùng [API ngắt kết nối](../backend/features/cameras/README.md#disconnect-device) với ID từ `GET /api/camera/connection-status`.
+
+## Live stream
+
+Kết nối camera rồi bấm **Start acquisition**. `requestStreamToggle()` trong Pinia gửi ID của camera đang kết nối. Trạng thái `streaming` được đồng bộ qua `camera-connection`, kể cả khi tải lại trang.
+
+`StreamDisplayViewport.vue` mở [WebSocket nhận ảnh](../backend/features/cameras/README.md#live-stream) khi viewport đang hiện và camera đang thu ảnh. `useFrameRenderer.js` vẽ pixel vào canvas của `AppViewport` bằng WebGL2 hoặc Canvas 2D khi không có WebGL2. Sau khi vẽ, FE chờ `requestAnimationFrame` để gửi `next`. Mỗi viewport chỉ chờ một ảnh tại một thời điểm. Pinia không lưu pixel.
+
+**Hide image** hoặc rời trang Stream sẽ đóng kênh xem ảnh. Backend vẫn thu và thay thế frame mới nhất. **Show image** hoặc quay lại trang sẽ lấy ảnh mới nhất. **Stop acquisition** dừng thu ảnh và giữ camera kết nối.
+
+## Gọi component UI
+
+Trong file Vue, dùng `@` cho thư mục `src`, ví dụ `import AppButton from '@/components/ui/AppButton.vue'`. Dùng đường dẫn tương đối cho các file cùng tính năng và module JavaScript chạy trực tiếp bằng Node.
+
+```vue
+<AppButton variant="outline" :loading="isLoading" @click="handleSave">Lưu</AppButton>
+<AppButton disabled>Kiểm tra</AppButton>
+<AppButton variant="navigation" :selected="page === 'stream'" @click="page = 'stream'">STREAM</AppButton>
+<AppToggle v-model="automatic" label="Phơi sáng tự động" color="var(--hk-blue)" />
+```
+
+- `AppButton` hỗ trợ `primary` (mặc định), `outline`, `ghost`, `danger`, `navigation` và `attached`. Dùng `attached` cho nút ở mép phải thẻ thiết bị. `selected` đánh dấu nút `navigation` đang chọn. `color` đổi nền ở kiểu primary/attached, viền ở kiểu outline/danger/navigation và màu chữ ở kiểu ghost. `text-color` chỉnh màu chữ mặc định. `disabled` và `loading` khóa nút. `loading-label` đặt nhãn đang xử lý.
+- `AppToggle` dùng `v-model` kiểu Boolean và cần `label`. `color` chỉnh màu khi bật, `off-color` chỉnh màu khi tắt, `thumb-color` chỉnh màu núm khi bật. `disabled` khóa công tắc.
+- `AppIcon` nhận `src` và `size` gồm `xs`, `sm` (mặc định), `md`, `lg`, `xl`, tương ứng 14, 16, 20, 24, 32 px ở cỡ chữ gốc 16 px. Dùng `flip-x` để lật cả hình và hướng trượt.
+- Dùng `<AppIcon :src="refreshIcon" hover-motion="spin" />` trong `AppButton`. Hiệu ứng chạy một lần khi rê chuột hoặc dùng phím Tab. Mặc định là `pop`. Các kiểu khác gồm `pulse`, `slide`, `blink`, `focus`, `grid`, `trace`, `sharpen`, `reset`, `rotate-left`, `rotate-right`, `fit`, `zoom-in` và `zoom-out`.
+- `play`, `stop`, `shutter`, `adjust` và `tick` tách phần giữa và viền theo khoảng trống của từng ảnh. Device List truyền `empty-icon-motion="shutter"` cho `AppPanel` và `icon-motion="tick"` cho `AppDialog` để chạy khi xuất hiện. `link-motion="join"` hoặc `"break"` cần SVG import với `?no-inline` và ba ID `upper`, `lower`, `center`.
+- `AppSpinner` nhận `label` và `large` cho vòng xoay lớn. Cả `AppIcon` và `AppSpinner` kế thừa màu chữ của phần tử cha khi bỏ qua prop `color`.
+
+Màu lấy từ `tokens.css`. Khi cần đổi màu cho một nút cụ thể, truyền biến CSS đã khai báo, chẳng hạn `color="var(--hk-blue)"`.
+
+## Chạy ứng dụng
+
+Trong PowerShell tại thư mục gốc, dùng môi trường Python của repo. Nếu đã cài đặt, chỉ cần chạy `.\dev.cmd`.
+
+```powershell
+python -m venv .venv
+.\.venv\Scripts\python.exe -m pip install -r requirements.txt
+.\dev.cmd
+```
+
+Trong terminal khác tại thư mục gốc, chạy Vite. Chỉ cần `npm ci` khi cài đặt hoặc cập nhật dependency.
+
+```powershell
+Set-Location frontend
+npm ci
+npm run dev
+```
+
+Vite phục vụ `http://127.0.0.1:5173/` và chuyển tiếp `/api`, `/ws/` và `/socket.io/` tới `127.0.0.1:8000`. Chỉ backend đọc `.env`. Nếu đổi địa chỉ backend, cập nhật proxy trong `vite.config.js`. Để mở cửa sổ desktop khi Vite đang chạy, dùng `.\.venv\Scripts\python.exe desktop.py` tại thư mục gốc.
+
+## Kiểm tra
+
+Mở thư mục repo trong VS Code. Nhấn **Ctrl+Shift+B** hoặc chạy `.\check.cmd` từ thư mục đó để kiểm tra mã nguồn. Xem kết quả ở Terminal. ESLint, Ruff và SonarQube for IDE báo lỗi khi soạn thảo trong **Problems** (`Ctrl+Shift+M`). Dùng `Shift+Alt+F` khi muốn định dạng file bằng Prettier hoặc Ruff.
+
+- Frontend dùng ls-lint và ESLint để kiểm tra tên file, biến, hàm, hằng dạng literal, store và hàm xử lý sự kiện Vue. `check-files.mjs` kiểm tra thư mục tính năng, tên class CSS, token dùng chung, phụ thuộc giữa các tầng và import trực tiếp trong `ui-components.csv`. Công cụ chỉ đọc trạng thái duyệt.
+- Backend dùng Ruff với nhóm `N` để kiểm tra tên Python theo PEP 8. Import Linter kiểm tra giới hạn import của router, service, Socket.IO và MVS.
+- Khi duyệt mã, kiểm tra thêm ý nghĩa tên, đơn vị và tiền tố theo vai trò như `request…` và `is…`. Linter không tự suy ra đầy đủ các vai trò này.
+- Hook `pre-commit` chạy cùng lệnh khi commit mã web thuộc phạm vi cấu hình. Hook không tự sửa file, không build và không gọi mạng.
+- Chạy `.\check.cmd audit` riêng để tra cứu lỗ hổng của các gói npm và môi trường Python qua mạng. Lệnh không nâng cấp gói.
+
+Khi cài máy mới, sau khi tạo môi trường và cài các gói ứng dụng, chạy từ thư mục gốc của repository.
+
+```powershell
+.\.venv\Scripts\python.exe -m pip install -r requirements-dev.txt
+.\.venv\Scripts\pre-commit.exe install --allow-missing-config
+```
+
+### Test và build
+
+Chạy từ thư mục gốc. Test camera dùng dữ liệu giả lập, không cần khởi động server hoặc kết nối camera thật.
+
+```powershell
+npm --prefix frontend test
+.\.venv\Scripts\python.exe -m unittest backend.features.cameras.test_camera
+```
+
+Trong `frontend`, dùng `npm run check:code` để kiểm tra riêng frontend. Lệnh `npm run check` chạy thêm `npm test` và `npm run build` để tạo `dist/`.

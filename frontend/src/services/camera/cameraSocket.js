@@ -1,0 +1,32 @@
+import { isCameraList, isDeviceId } from './cameraApi.js'
+
+export function isConnectionStatus(status) {
+  return typeof status?.connected === 'boolean'
+    && typeof status.streaming === 'boolean'
+    && (status.connected ? isDeviceId(status.device_id) : !status.streaming && status.device_id === null)
+}
+
+export function listenForCameraEvents(socket, applyDevices, applyConnectionStatus, clearConnectionStatus) {
+  function receiveDevices(results) {
+    if (isCameraList(results)) applyDevices(results, 'socket')
+    else console.log('[Socket.IO] camera-devices received invalid camera data')
+  }
+
+  function receiveConnectionStatus(status) {
+    if (isConnectionStatus(status)) applyConnectionStatus?.(status)
+    else console.log('[Socket.IO] camera-connection received invalid status')
+  }
+
+  function clearConnection() {
+    clearConnectionStatus?.()
+  }
+
+  socket.on('camera-devices', receiveDevices)
+  socket.on('camera-connection', receiveConnectionStatus)
+  socket.on('disconnect', clearConnection)
+  return () => {
+    socket.off('camera-devices', receiveDevices)
+    socket.off('camera-connection', receiveConnectionStatus)
+    socket.off('disconnect', clearConnection)
+  }
+}

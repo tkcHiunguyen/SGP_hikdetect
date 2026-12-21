@@ -1,0 +1,103 @@
+:root {
+  color-scheme: light;
+  --hk-primary: #76b900;
+  --hk-green-light: #87d10d;
+  --hk-green-dark: #25320f;
+  --hk-accent-ink: #3f6500;
+  --hk-blue: #3b82f6;
+  --hk-amber: #d97706;
+  --hk-orange: #e56b00;
+  --hk-purple: #8b5cf6;
+
+  --hk-white: #fff;
+  --hk-black: #000;
+  --hk-ink: var(--hk-black);
+  --hk-charcoal: #111111;
+  --hk-on-primary: var(--hk-ink);
+  --hk-text: #193b36;
+  --hk-text-muted: #50635e;
+  --hk-header-text: #1a1a1a;
+  --hk-page-bg-light: #f3f5f2;
+  --hk-page-bg-dark: var(--hk-charcoal);
+  --hk-page-bg: var(--hk-page-bg-light);
+  --hk-viewport-bg: var(--hk-page-bg);
+  --hk-viewport-grid: var(--hk-hairline);
+  --hk-panel-bg: #ffffffd9;
+  --hk-surface-soft: #f7f7f7;
+  --hk-dialog-backdrop: rgb(0 0 0 / .45);
+  --hk-popover-shadow: 0 4px 16px rgb(0 0 0 / .15);
+  --hk-selected: #ededed;
+  --hk-hairline: #cbd2c8;
+  --hk-stone: #898989;
+
+  --hk-success: #08704d;
+  --hk-error: #a3342e;
+  --hk-danger-border: #e52020;
+  --hk-danger-text: #650b0b;
+  --hk-danger-hover: var(--hk-danger-text);
+  --hk-button-hover-bg: var(--hk-charcoal);
+
+  --hk-toggle-off: var(--hk-hairline);
+  --hk-toggle-thumb-off: #596057;
+  --hk-toggle-thumb-on: var(--hk-charcoal);
+
+  --hk-font-family: 'Bai Jamjuree', sans-serif;
+  --hk-font-size-sidebar-title: .9375rem;
+  --hk-font-size-panel-title: .8125rem;
+  --hk-font-size-panel-body: .75rem;
+  --hk-radius: 4px;
+  --hk-card-radius: 10px;
+  --hk-list-card-size: 48px;
+  --hk-content-width: 640px;
+  --hk-loading-dialog-width: 340px;
+  --hk-header-height: 56px;
+  --hk-header-button-height: 32px;
+  --hk-control-height: 44px;
+  --hk-compact-control-height: 28px;
+  --hk-progress-height: 12px;
+  --hk-press-scale: .95;
+  --hk-motion-fast: 160ms;
+  --hk-motion-color: 220ms;
+  --hk-motion-slide: 240ms;
+  --hk-motion-sidebar: 250ms;
+  --hk-motion-link: 720ms;
+  --hk-motion-icon: 600ms;
+  --hk-motion-spin: 800ms;
+  --hk-motion-progress: 1400ms;
+  --hk-motion-progress-done: 480ms;
+  --hk-motion-notice: 1500ms;
+  --hk-motion-ease-out: cubic-bezier(.22, 1, .36, 1);
+  --hk-toggle-width: 48px;
+  --hk-toggle-track-height: 26px;
+  --hk-toggle-track-radius: 6px;
+  --hk-toggle-thumb-size: 20px;
+  --hk-toggle-thumb-inset: 4px;
+}
+
+:root[data-theme='dark'] {
+  color-scheme: dark;
+  --hk-accent-ink: var(--hk-primary);
+  --hk-ink: var(--hk-white);
+  --hk-on-primary: var(--hk-charcoal);
+  --hk-text: var(--hk-white);
+  --hk-text-muted: #a7a7a7;
+  --hk-header-text: var(--hk-text);
+  --hk-page-bg: var(--hk-page-bg-dark);
+  --hk-viewport-bg: #141414;
+  --hk-viewport-grid: #353535;
+  --hk-panel-bg: #1a1a1a;
+  --hk-surface-soft: #222;
+  --hk-selected: var(--hk-green-dark);
+  --hk-hairline: #3a3a3a;
+  --hk-stone: var(--hk-text-muted);
+
+  --hk-success: #8dd9a4;
+  --hk-error: #ff9d98;
+  --hk-danger-border: #f47871;
+  --hk-danger-text: var(--hk-error);
+  --hk-danger-hover: #762c28;
+  --hk-button-hover-bg: #30372a;
+
+  --hk-toggle-thumb-off: var(--hk-text-muted);
+}
+

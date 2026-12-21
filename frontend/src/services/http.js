@@ -1,0 +1,23 @@
+async function requestJson(path, options) {
+  const response = await fetch(path, { cache: 'no-store', ...options })
+  if (!response.ok) {
+    const error = new Error(`HTTP ${response.status}`)
+    error.status = response.status
+    error.body = await response.json().catch(() => null)
+    throw error
+  }
+  return response.json()
+}
+
+export function getJson(path, signal) {
+  return requestJson(path, { signal })
+}
+
+export function postJson(path, body, signal) {
+  return requestJson(path, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify(body),
+    signal,
+  })
+}

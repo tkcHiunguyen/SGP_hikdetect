@@ -1,0 +1,44 @@
+[tool.ruff]
+target-version = "py310"
+line-length = 120
+extend-exclude = ["vendor"]
+force-exclude = true
+
+[tool.ruff.lint]
+select = ["E4", "E7", "E9", "F", "N"]
+
+[tool.importlinter]
+root_packages = ["backend", "vendor"]
+include_external_packages = false
+
+[[tool.importlinter.contracts]]
+name = "Camera routes do not bypass the controller"
+type = "forbidden"
+source_modules = ["backend.features.cameras.router"]
+forbidden_modules = ["backend.features.cameras.service", "backend.features.cameras.events"]
+allow_indirect_imports = true
+
+[[tool.importlinter.contracts]]
+name = "Camera controllers and services do not import the Socket.IO server directly"
+type = "forbidden"
+source_modules = ["backend.features.cameras.controller", "backend.features.cameras.service"]
+forbidden_modules = ["backend.socket"]
+allow_indirect_imports = true
+
+[[tool.importlinter.contracts]]
+name = "Only the camera service and tests import the MVS adapter"
+type = "protected"
+protected_modules = ["backend.features.cameras.mvs"]
+allowed_importers = [
+  "backend.features.cameras.service",
+  "backend.features.cameras.test_camera",
+]
+
+[[tool.importlinter.contracts]]
+name = "Only the MVS adapter and tests import the SDK"
+type = "protected"
+protected_modules = ["vendor.hikrobot_mvs"]
+allowed_importers = [
+  "backend.features.cameras.mvs",
+  "backend.features.cameras.test_camera",
+]

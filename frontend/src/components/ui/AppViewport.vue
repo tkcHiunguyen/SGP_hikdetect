@@ -1,0 +1,27 @@
+<script setup>
+import { useTemplateRef } from 'vue'
+
+defineProps({ src: String, alt: String, live: Boolean, hasFrame: Boolean })
+const surface = useTemplateRef('surface')
+defineExpose({ surface })
+</script>
+
+<template>
+  <div class="relative grid min-h-0 min-w-0 place-items-center overflow-hidden">
+    <div v-if="src" class="relative max-h-full max-w-full">
+      <img :src="src" :alt="alt ?? ''" class="block max-h-full max-w-full object-contain" />
+      <slot name="overlay" />
+    </div>
+    <template v-else>
+      <canvas
+        v-if="live"
+        v-show="hasFrame"
+        ref="surface"
+        role="img"
+        :aria-label="alt"
+        class="pointer-events-none absolute inset-0 size-full object-contain"
+      />
+      <slot />
+    </template>
+  </div>
+</template>
