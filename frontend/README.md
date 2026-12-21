@@ -46,7 +46,9 @@ Chuyển trang giữ nguyên Pinia. Mất Socket.IO sẽ xóa trạng thái kế
 
 Kết nối camera rồi bấm **Start acquisition**. `requestStreamToggle()` trong Pinia gửi ID của camera đang kết nối. Trạng thái `streaming` được đồng bộ qua `camera-connection`, kể cả khi tải lại trang.
 
-`StreamDisplayViewport.vue` mở [WebSocket nhận ảnh](../backend/features/cameras/README.md#live-stream) khi viewport đang hiện và camera đang thu ảnh. `useFrameRenderer.js` vẽ pixel vào canvas của `AppViewport` bằng WebGL2 hoặc Canvas 2D khi không có WebGL2. Sau khi vẽ, FE chờ `requestAnimationFrame` để gửi `next`. Mỗi viewport chỉ chờ một ảnh tại một thời điểm. Pinia không lưu pixel.
+`useCameraPreview.js` mở [WebSocket nhận ảnh](../backend/features/cameras/README.md#live-stream) khi viewport đang hiện và camera đang thu ảnh. `useFrameRenderer.js` vẽ pixel vào canvas của `AppViewport` bằng WebGL2 hoặc Canvas 2D khi không có WebGL2. Sau khi vẽ, FE chờ `requestAnimationFrame` để gửi `next`. Mỗi viewport chỉ chờ một ảnh tại một thời điểm. Pinia không lưu pixel.
+
+Nếu riêng kênh xem ảnh bị ngắt, FE thử mở lại tối đa 5 lần với khoảng chờ tăng dần từ 250 ms đến 5 giây. Sau khi vẽ được ảnh, bộ đếm trở về 0. Lỗi dữ liệu và lỗi vẽ ảnh dừng phiên xem ngay. FE không tự kết nối lại camera hay gọi Start. Có thể dùng **Hide image** rồi **Show image** để mở lại kênh xem.
 
 **Hide image** hoặc rời trang Stream sẽ đóng kênh xem ảnh. Backend vẫn thu và thay thế frame mới nhất. **Show image** hoặc quay lại trang sẽ lấy ảnh mới nhất. **Stop acquisition** dừng thu ảnh và giữ camera kết nối.
 

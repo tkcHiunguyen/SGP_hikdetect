@@ -29,13 +29,13 @@ export function useDeviceConnection(cameras) {
     const action = disconnect ? 'Disconnecting from' : 'Connecting to'
     connectionNotice.value = `${action} ${device.model || device.serial || device.ip || device.device_id}`
     await nextTick()
-    const earliestClose = performance.now() + MIN_CONNECTION_LOADING_MS
+    const earliestCloseMs = performance.now() + MIN_CONNECTION_LOADING_MS
     try {
       return await request
     } finally {
       if (connectionNotice.value) {
-        const remaining = Math.ceil(earliestClose - performance.now())
-        closeTimer = setTimeout(() => { connectionNotice.value = '' }, Math.max(0, remaining))
+        const remainingMs = Math.ceil(earliestCloseMs - performance.now())
+        closeTimer = setTimeout(() => { connectionNotice.value = '' }, Math.max(0, remainingMs))
       }
     }
   }

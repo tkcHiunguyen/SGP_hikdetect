@@ -9,6 +9,8 @@ from .schemas import (
 )
 from .service import camera_service
 
+WEBSOCKET_RECEIVE_TIMEOUT_SECONDS = 1
+
 
 async def scan_camera_devices() -> list[CameraSummary]:
     """Scan for GigE and USB3 cameras without opening them."""
@@ -85,7 +87,9 @@ async def stream_camera_frames(websocket: WebSocket) -> None:
     try:
         while stream.running:
             try:
-                message = await asyncio.wait_for(websocket.receive(), timeout=1)
+                message = await asyncio.wait_for(
+                    websocket.receive(), timeout=WEBSOCKET_RECEIVE_TIMEOUT_SECONDS,
+                )
             except asyncio.TimeoutError:
                 continue  # Notice Stop even when a viewer no longer requests frames.
             if message["type"] == "websocket.disconnect":

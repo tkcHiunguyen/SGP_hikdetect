@@ -1,5 +1,7 @@
 import { getCurrentScope, onScopeDispose, ref } from 'vue'
 
+const MS_PER_SECOND = 1000
+
 export function useDeviceScan(cameras) {
   const scope = getCurrentScope()
   const retrySeconds = ref(0)
@@ -15,9 +17,11 @@ export function useDeviceScan(cameras) {
   function showRetryNotice(retryAtMs) {
     retryId.value++
     function updateRetry() {
-      const ms = Math.max(0, Math.ceil(retryAtMs - performance.now()))
-      retrySeconds.value = Math.ceil(ms / 1000)
-      if (ms > 1000) retryTimer = setTimeout(updateRetry, ms % 1000 || 1000)
+      const remainingMs = Math.max(0, Math.ceil(retryAtMs - performance.now()))
+      retrySeconds.value = Math.ceil(remainingMs / MS_PER_SECOND)
+      if (remainingMs > MS_PER_SECOND) {
+        retryTimer = setTimeout(updateRetry, remainingMs % MS_PER_SECOND || MS_PER_SECOND)
+      }
     }
     updateRetry()
   }

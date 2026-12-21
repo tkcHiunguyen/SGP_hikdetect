@@ -1,8 +1,7 @@
 <script setup>
-import { computed, ref, useTemplateRef, watch } from 'vue'
-import { openCameraStream } from '@/services/camera/cameraStreamSocket.js'
+import { computed, ref, useTemplateRef } from 'vue'
 import { useCameraStore } from '@/stores/cameraStore.js'
-import { useFrameRenderer } from '../useFrameRenderer.js'
+import { useCameraPreview } from '../useCameraPreview.js'
 import fullscreenIcon from '@/assets/icons/material/fullscreen.svg'
 import AppButton from '@/components/ui/AppButton.vue'
 import AppIcon from '@/components/ui/AppIcon.vue'
@@ -12,28 +11,11 @@ import AppViewport from '@/components/ui/AppViewport.vue'
 const props = defineProps({ hidden: Boolean })
 const emit = defineEmits(['frame'])
 const cameras = useCameraStore()
-const deviceId = computed(() => cameras.streaming && !props.hidden ? cameras.connectedDeviceId : null)
 const viewport = useTemplateRef('viewport')
-const hasFrame = ref(false)
+const hidden = computed(() => props.hidden)
 const isFullscreen = ref(false)
 const fullscreenLabel = computed(() => isFullscreen.value ? 'Exit fullscreen' : 'Fullscreen display')
-
-function clearFrame() {
-  hasFrame.value = false
-  emit('frame', null)
-}
-
-watch([deviceId, () => viewport.value?.surface], ([id, canvas], _, onCleanup) => {
-  clearFrame()
-  if (!id || !canvas) return
-  let draw
-  onCleanup(openCameraStream(id, (info, pixels) => {
-    draw ??= useFrameRenderer(canvas)
-    draw(info, pixels)
-    hasFrame.value = true
-    emit('frame', info)
-  }, clearFrame))
-}, { flush: 'post' })
+const { deviceId, hasFrame } = useCameraPreview(cameras, hidden, viewport, emit)
 
 function handleFullscreenChange(event) {
   isFullscreen.value = document.fullscreenElement === event.currentTarget
@@ -58,8 +40,6 @@ async function handleFullscreen() {
     alt="Live camera image"
     role="region"
     aria-label="Stream viewport"
-    class="rounded-[var(--hk-radius)] border border-solid border-[var(--hk-hairline)]
-           bg-[var(--hk-viewport-bg)] [&:fullscreen]:rounded-none [&:fullscreen]:border-0"
     @fullscreenchange="handleFullscreenChange"
     @keydown.esc="isFullscreen && handleFullscreen()"
   >

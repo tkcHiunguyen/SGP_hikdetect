@@ -13,11 +13,13 @@ from .schemas import CameraSummary
 from .stream_runtime import Frame, StreamRuntime
 
 logger = logging.getLogger("uvicorn.hik")
+IMAGE_BUFFER_TIMEOUT_MS = 150
 
 _sdk_lock = Lock()  # Serialize lifecycle changes. Acquisition owns its handle until stop() joins.
 _device_info_by_id = {}
 _active_camera = None  # ponytail: one open camera. Use a map by device_id for simultaneous streams.
 _stream: StreamRuntime | None = None
+_grabbing = False  # Native acquisition may remain active after the worker stops.
 _sdk = None
 
 
@@ -116,18 +118,20 @@ def current_stream() -> StreamRuntime | None:
 
 
 def _stop_grabbing_locked(camera) -> None:
-    global _stream
-    if _stream is None:
+    global _grabbing, _stream
+    if _stream is not None:
+        _stream.stop()
+        _stream = None
+    if not _grabbing:
         return
-    _stream.stop()
     result = int(camera.MV_CC_StopGrabbing()) & 0xFFFFFFFF
     if result != _get_sdk().MV_E_CALLORDER:  # Already stopped after transport loss.
         _check(result, "MV_CC_StopGrabbing")
-    _stream = None
+    _grabbing = False
 
 
 def _release(camera, opened: bool) -> None:
-    global _stream
+    global _grabbing, _stream
     errors = []
     if opened:
         try:
@@ -135,6 +139,7 @@ def _release(camera, opened: bool) -> None:
         except Exception as exc:
             errors.append(exc)
         finally:
+            _grabbing = False
             _stream = None
         try:
             _check(camera.MV_CC_CloseDevice(), "MV_CC_CloseDevice")
@@ -156,8 +161,6 @@ def _live_device_id() -> str | None:
         return None
     device_id, camera = _active_camera
     if camera.MV_CC_IsDeviceConnected():
-        if _stream and not _stream.running:
-            _stop_grabbing_locked(camera)
         return device_id
     try:
         _release(camera, opened=True)
@@ -168,7 +171,13 @@ def _live_device_id() -> str | None:
 
 def connected_device_id() -> str | None:
     with _sdk_lock:
-        return _live_device_id()
+        device_id = _live_device_id()
+        if device_id is not None and _stream and not _stream.running:
+            try:
+                _stop_grabbing_locked(_active_camera[1])
+            except (OSError, RuntimeError) as exc:
+                logger.warning("Could not stop camera acquisition (%s).", exc)
+        return device_id
 
 
 def connect_device(device_id: str) -> None:
@@ -212,7 +221,7 @@ def connect_device(device_id: str) -> None:
 
 def _read_latest(camera, sdk) -> Frame | None:
     frame = sdk.MV_FRAME_OUT()
-    result = camera.MV_CC_GetImageBuffer(frame, 150) & 0xFFFFFFFF
+    result = camera.MV_CC_GetImageBuffer(frame, IMAGE_BUFFER_TIMEOUT_MS) & 0xFFFFFFFF
     if result in (sdk.MV_E_NODATA, sdk.MV_E_ABNORMAL_IMAGE):
         return None
     _check(result, "MV_CC_GetImageBuffer")
@@ -224,7 +233,7 @@ def _read_latest(camera, sdk) -> Frame | None:
             raise RuntimeError("Invalid MVS image buffer")
         if info.nLostPacket:
             return None
-        timestamp = time.time_ns() // 1_000_000
+        captured_at_unix_ms = time.time_ns() // 1_000_000
         count = width * height
         pixel_type = info.enPixelType
         fmt = {
@@ -251,13 +260,13 @@ def _read_latest(camera, sdk) -> Frame | None:
             if params.nDstLen != len(output):
                 raise RuntimeError("Incomplete MVS converted image")
             fmt, pixels = "rgb8", bytes(output)
-        return Frame(info.nFrameNum, timestamp, width, height, fmt, pixels)
+        return Frame(info.nFrameNum, captured_at_unix_ms, width, height, fmt, pixels)
     finally:
         _check(camera.MV_CC_FreeImageBuffer(frame), "MV_CC_FreeImageBuffer")
 
 
 def set_streaming(device_id: str, enabled: bool) -> None:
-    global _stream
+    global _grabbing, _stream
     with _sdk_lock:
         if _live_device_id() != device_id or _active_camera is None:
             raise ValueError("The requested camera is not connected")
@@ -265,16 +274,22 @@ def set_streaming(device_id: str, enabled: bool) -> None:
         if not enabled:
             _stop_grabbing_locked(camera)
             return
-        if _stream is not None:
+        if current_stream() is not None:
             return
+        _stop_grabbing_locked(camera)
         sdk = _get_sdk()
         _check(camera.MV_CC_SetGrabStrategy(sdk.MV_GrabStrategy_LatestImagesOnly), "MV_CC_SetGrabStrategy")
         session = StreamRuntime(device_id, lambda: _read_latest(camera, sdk))
         _check(camera.MV_CC_StartGrabbing(), "MV_CC_StartGrabbing")
+        _grabbing = True
         try:
             session.start()
-        except Exception:
-            _check(camera.MV_CC_StopGrabbing(), "MV_CC_StopGrabbing")
+        except Exception as exc:
+            try:
+                session.stop()
+                _stop_grabbing_locked(camera)
+            except Exception as cleanup_error:
+                raise RuntimeError(f"{exc}; {cleanup_error}") from exc
             raise
         _stream = session
 

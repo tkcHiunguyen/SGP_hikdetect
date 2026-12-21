@@ -10,7 +10,7 @@ function isFrame(info, deviceId) {
     && ['mono8', 'rgb8', 'bgr8'].includes(info.pixel_format)
 }
 
-export function openCameraStream(deviceId, draw, clear) {
+export function openCameraStream(deviceId, draw, onClose) {
   if (!isDeviceId(deviceId)) throw new SyntaxError('Invalid camera ID')
   const url = new URL('/ws/camera/stream', location.href)
   url.protocol = location.protocol === 'https:' ? 'wss:' : 'ws:'
@@ -20,6 +20,7 @@ export function openCameraStream(deviceId, draw, clear) {
   let info = null
   let epoch
   let animationId
+  let failureReason = null
 
   function requestNext() {
     if (socket.readyState === WebSocket.OPEN) socket.send('next')
@@ -42,19 +43,26 @@ export function openCameraStream(deviceId, draw, clear) {
         || data.byteLength !== info.width * info.height * (info.pixel_format === 'mono8' ? 1 : 3)) {
         throw new SyntaxError('Invalid frame pixels')
       }
-      draw(info, new Uint8Array(data))
-      info = null
-      // Keep at most one request in flight, even when the browser is too busy to paint.
-      animationId = requestAnimationFrame(requestNext)
     } catch (error) {
-      console.log('[Camera] Preview failed', error)
-      socket.close(4000, 'Invalid preview')
+      failureReason = 'protocol'
+      console.log('[Camera] Invalid preview data', error)
+      return socket.close(4000, 'Invalid preview')
     }
+    try {
+      draw(info, new Uint8Array(data))
+    } catch (error) {
+      failureReason = 'renderer'
+      console.log('[Camera] Preview renderer failed', error)
+      return socket.close(4001, 'Renderer failed')
+    }
+    info = null
+    // Keep at most one request in flight, even when the browser is too busy to paint.
+    animationId = requestAnimationFrame(requestNext)
   }
   socket.onclose = event => {
     cancelAnimationFrame(animationId)
-    clear()
     if (!event.wasClean || event.code !== 1000) console.log('[Camera] Preview closed', event.code)
+    onClose?.(event, failureReason)
   }
   return () => {
     cancelAnimationFrame(animationId)

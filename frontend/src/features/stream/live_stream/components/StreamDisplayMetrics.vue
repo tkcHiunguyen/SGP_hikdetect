@@ -13,21 +13,12 @@ const displayMetrics = computed(() => [
 </script>
 
 <template>
-  <header class="stream-display-header flex min-h-[var(--hk-compact-control-height)] flex-wrap items-center gap-2">
-    <h2
-      id="stream-display-title"
-      class="m-0 flex shrink-0 items-center gap-2 text-[length:var(--hk-font-size-panel-title)] leading-tight font-bold uppercase
-             before:size-2.5 before:shrink-0 before:bg-[var(--hk-primary)]"
-    >
-      Live View
-    </h2>
-    <div class="stream-display-metrics flex min-w-0 flex-1 flex-wrap justify-end gap-2" aria-label="Stream metrics">
-      <div v-for="metric in displayMetrics" :key="metric.label" class="stream-display-metric">
-        <span>{{ metric.label }}</span>
-        <strong>{{ metric.value }}<small v-if="metric.unit"> {{ metric.unit }}</small></strong>
-      </div>
+  <div class="stream-display-metrics flex min-w-0 flex-1 flex-wrap justify-end gap-2" aria-label="Stream metrics">
+    <div v-for="metric in displayMetrics" :key="metric.label" class="stream-display-metric">
+      <span>{{ metric.label }}</span>
+      <strong>{{ metric.value }}<small v-if="metric.unit"> {{ metric.unit }}</small></strong>
     </div>
-  </header>
+  </div>
 </template>
 
 <style scoped>

@@ -83,9 +83,9 @@ export const useCameraStore = defineStore('camera', () => {
 
   async function requestDeviceScan() {
     if (scanning.value) return
-    const now = performance.now()
-    if (now < scanCooldownUntilMs.value) return { retryAtMs: scanCooldownUntilMs.value }
-    scanCooldownUntilMs.value = now + SCAN_COOLDOWN_MS
+    const nowMs = performance.now()
+    if (nowMs < scanCooldownUntilMs.value) return { retryAtMs: scanCooldownUntilMs.value }
+    scanCooldownUntilMs.value = nowMs + SCAN_COOLDOWN_MS
     scanning.value = true
     // ponytail: prefer a socket update received in flight until the API provides scan revisions.
     const devicesAtStart = devices.value

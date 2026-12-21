@@ -69,7 +69,8 @@ class CameraConnectTests(unittest.IsolatedAsyncioTestCase):
             patch.object(camera_types, "MvCamera", self.factory, create=True),
             patch.multiple(camera_types, create=True, MV_E_CALLORDER=sdk_errors.MV_E_CALLORDER,
                            MV_E_NODATA=sdk_errors.MV_E_NODATA, MV_E_ABNORMAL_IMAGE=sdk_errors.MV_E_ABNORMAL_IMAGE),
-            patch.multiple(mvs, _sdk=camera_types, _active_camera=None, _stream=None, _device_info_by_id={}),
+            patch.multiple(mvs, _sdk=camera_types, _active_camera=None, _stream=None, _grabbing=False,
+                           _device_info_by_id={}),
         ):
             fixture.start()
             self.addCleanup(fixture.stop)
@@ -163,6 +164,46 @@ class CameraConnectTests(unittest.IsolatedAsyncioTestCase):
             mvs._read_latest(self.camera, camera_types)
         self.camera.MV_CC_FreeImageBuffer.assert_called_once()
         self.camera.MV_CC_CloseDevice.assert_not_called()
+
+    async def test_failed_stop_publishes_stopped_and_retries_native_cleanup_before_start(self):
+        request = {"device_id": self.gige["device_id"]}
+        stopped = dict(request, connected=True, streaming=False)
+        running = dict(stopped, streaming=True)
+        self.camera.MV_CC_GetImageBuffer.side_effect = lambda *_: Event().wait(0.01) or sdk_errors.MV_E_NODATA
+        self.assertEqual((await camera_request(self.gige))[0], 200)
+        self.assertEqual(await camera_request(request, "start-stream"), (200, running))
+        session = mvs.current_stream()
+        with (
+            patch.object(self.camera, "MV_CC_StopGrabbing", return_value=sdk_errors.MV_E_PARAMETER) as failed_stop,
+            patch.object(socket_server, "emit", new_callable=AsyncMock) as emit,
+            self.assertLogs("uvicorn.hik", level="ERROR"),
+        ):
+            self.assertEqual((await camera_request(request, "stop-stream"))[0], 503)
+            self.assertFalse(session.running)
+            self.assertIsNone(mvs._stream)
+            self.assertEqual(await camera_request(action="connection-status"), (200, stopped))
+            emit.assert_awaited_once_with("camera-connection", stopped, to=None)
+            self.assertEqual((await camera_request(request, "start-stream"))[0], 503)
+            self.camera.MV_CC_StartGrabbing.assert_called_once()
+            self.assertEqual(failed_stop.call_count, 2)
+        self.assertEqual(await camera_request(request, "start-stream"), (200, running))
+        self.camera.MV_CC_StopGrabbing.assert_called_once()
+        self.assertIsNot(mvs.current_stream(), session)
+        self.camera.MV_CC_CloseDevice.assert_not_called()
+
+    async def test_first_read_failure_returns_unavailable_and_allows_restart(self):
+        request = {"device_id": self.gige["device_id"]}
+        stopped = dict(request, connected=True, streaming=False)
+        self.assertEqual((await camera_request(self.gige))[0], 200)
+        self.camera.MV_CC_GetImageBuffer.return_value = sdk_errors.MV_E_PARAMETER
+        with self.assertLogs("uvicorn.hik", level="ERROR"):
+            self.assertEqual((await camera_request(request, "start-stream"))[0], 503)
+        self.assertIsNone(mvs._stream)
+        self.camera.MV_CC_StopGrabbing.assert_called_once()
+        self.camera.MV_CC_CloseDevice.assert_not_called()
+        self.assertEqual(await camera_request(action="connection-status"), (200, stopped))
+        self.camera.MV_CC_GetImageBuffer.side_effect = lambda *_: Event().wait(0.01) or sdk_errors.MV_E_NODATA
+        self.assertEqual(await camera_request(request, "start-stream"), (200, dict(stopped, streaming=True)))
 
     async def test_connect_once_using_scan_copy_and_release_on_shutdown(self):
         info = mvs._device_info_by_id[self.gige["device_id"]]

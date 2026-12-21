@@ -76,6 +76,8 @@ POST only `{"device_id":"GigE:mac:02:AB:CD:EF:00:01"}` to `/api/camera/disconnec
 
 Gửi `{"device_id":"GigE:mac:02:AB:CD:EF:00:01"}` tới `POST /api/camera/start-stream` hoặc `POST /api/camera/stop-stream`. Cả hai trả về trạng thái kết nối ở trên. ID khác camera đang mở hoặc chưa kết nối trả 409. Stop giữ kết nối. Khi ngắt camera, backend dừng luồng đọc trước khi đóng và hủy handle.
 
+Start chờ lần đọc đầu tiên hoàn tất. SDK chưa có ảnh vẫn là kết quả hợp lệ. Nếu lần đọc đầu lỗi hoặc quá hạn, Start trả 503. Khi luồng đọc đã dừng, `streaming` chuyển về `false` kể cả khi SDK báo lỗi Stop (503). Backend phải dừng được phiên thu của SDK trước khi cho phép Start lần nữa.
+
 MVS dùng `MV_GrabStrategy_LatestImagesOnly`. Nếu luồng đọc chậm, SDK có thể bỏ qua ảnh cũ. Luồng đọc sao chép pixel hợp lệ, trả buffer cho SDK bằng `MV_CC_FreeImageBuffer()` rồi thay thế frame trong một ô nhớ dùng chung. Không ghi đĩa hay lưu lịch sử. Mỗi client chỉ giữ thêm tham chiếu tới frame đang gửi.
 
 WebSocket cùng nguồn `/ws/camera/stream?device_id=<ID đã mã hóa URL>` phục vụ một phiên. Client gửi `next` để nhận frame mới nhất chưa gửi cho client đó. Nếu chờ hết 1 giây mà chưa có frame mới, server trả `{"type":"waiting"}`. Khi có ảnh, server gửi hai tin liên tiếp.

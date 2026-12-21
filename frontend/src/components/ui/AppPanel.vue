@@ -3,20 +3,33 @@ import AppIcon from './AppIcon.vue'
 
 defineProps({
   title: String, emptyText: String, emptyHint: String,
+  titleTag: { type: String, default: 'h3' },
+  titleId: String, wrapHeader: Boolean,
   emptyIcon: String, emptyIconMotion: String, outlinedBody: Boolean,
 })
 </script>
 
 <template>
-  <section class="app-panel flex min-h-0 min-w-0 flex-col gap-2 p-[9px]">
-    <header v-if="title || $slots.actions" class="flex shrink-0 items-center gap-2">
-      <h3
+  <section class="app-panel flex min-h-0 min-w-0 flex-col gap-2 p-[9px]" :aria-labelledby="titleId">
+    <header
+      v-if="title || $slots.actions"
+      class="flex shrink-0 items-center gap-2"
+      :class="{ 'min-h-[var(--hk-compact-control-height)] flex-wrap': wrapHeader }"
+    >
+      <component
+        :is="titleTag"
         v-if="title"
-        class="app-panel-title m-0 flex min-w-0 items-center gap-2 text-[length:var(--hk-font-size-panel-title)] leading-tight font-bold uppercase"
+        :id="titleId"
+        class="app-panel-title m-0 flex items-center gap-2 text-[length:var(--hk-font-size-panel-title)] leading-tight font-bold uppercase"
+        :class="wrapHeader ? 'shrink-0' : 'min-w-0'"
       >
         {{ title }}
-      </h3>
-      <div v-if="$slots.actions" class="ml-auto flex shrink-0 items-center gap-2">
+      </component>
+      <div
+        v-if="$slots.actions"
+        class="ml-auto flex items-center gap-2"
+        :class="wrapHeader ? 'min-w-0 flex-1' : 'shrink-0'"
+      >
         <slot name="actions" />
       </div>
     </header>
@@ -71,6 +84,8 @@ defineProps({
   color: var(--hk-accent-ink);
   transition: color var(--hk-motion-color);
 }
+
+h2.app-panel-title { color: var(--hk-text); }
 
 .app-panel-title::before {
   content: '';

@@ -7,7 +7,11 @@ defineExpose({ surface })
 </script>
 
 <template>
-  <div class="relative grid min-h-0 min-w-0 place-items-center overflow-hidden">
+  <div
+    class="relative grid min-h-0 min-w-0 place-items-center overflow-hidden
+           rounded-[var(--hk-radius)] border border-solid border-[var(--hk-hairline)]
+           bg-[var(--hk-viewport-bg)] [&:fullscreen]:rounded-none [&:fullscreen]:border-0"
+  >
     <div v-if="src" class="relative max-h-full max-w-full">
       <img :src="src" :alt="alt ?? ''" class="block max-h-full max-w-full object-contain" />
       <slot name="overlay" />
