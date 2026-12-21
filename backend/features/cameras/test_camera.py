@@ -131,6 +131,56 @@ class CameraConnectTests(unittest.IsolatedAsyncioTestCase):
                 call("camera-connection", dict(running, streaming=False), to=None),
             ])
 
+    def test_frame_metrics_prefer_chunks_and_measure_bandwidth_from_received_frames(self):
+        # 512 x 244 mono pixels plus 72 bytes of camera metadata.
+        pixels = (ctypes.c_ubyte * 125_000)(1, 2)
+        nodes = {"ResultingFrameRate": 29.75, "ExposureTime": 3200.5, "Gain": 0}
+
+        def read(frame, timeout):
+            frame.pBufAddr = pixels
+            info = frame.stFrameInfo
+            info.nWidth, info.nHeight, info.nFrameLenEx = 512, 244, len(pixels)
+            info.nFrameNum = self.camera.MV_CC_GetImageBuffer.call_count * 10
+            info.enPixelType = camera_types.PixelType_Gvsp_Mono8
+            info.fExposureTime, info.fGain = chunks
+            return 0
+
+        def get_float(key, value):
+            self.assertEqual(self.camera.MV_CC_FreeImageBuffer.call_count, self.camera.MV_CC_GetImageBuffer.call_count)
+            value.fCurValue = nodes[key]
+            return 0
+
+        self.camera.MV_CC_GetImageBuffer.side_effect = read
+        self.camera.MV_CC_GetFloatValue.side_effect = get_float
+        metrics = mvs._CameraMetrics()
+        with patch.object(mvs.time, "monotonic", return_value=1) as clock:
+            chunks = (0, 0)
+            frame = mvs._read_latest(self.camera, camera_types, metrics)
+            self.assertEqual((frame.fps, frame.exposure_us, frame.gain_db, frame.bandwidth_mbps),
+                             (29.75, 3200.5, 0, None))
+            chunks = (1200, 1.25)
+            frame = mvs._read_latest(self.camera, camera_types, metrics)
+            self.assertEqual((frame.exposure_us, frame.gain_db), chunks)
+            self.assertEqual(self.camera.MV_CC_GetFloatValue.call_count, 3)
+            self.assertIsNone(frame.bandwidth_mbps)
+
+            clock.return_value += 1.25
+            chunks = (0, 0)
+            nodes["ResultingFrameRate"] = float("nan")
+            nodes["ExposureTime"] = 500
+            frame = mvs._read_latest(self.camera, camera_types, metrics)
+            # Two received frames in 1.25 seconds, even though the frame number jumped by 20.
+            self.assertEqual((frame.fps, frame.exposure_us, frame.gain_db, frame.bandwidth_mbps),
+                             (None, 500, 0, 1.6))
+            self.assertEqual(len(frame.pixels), 512 * 244)
+            clock.return_value += 1
+            self.assertEqual(mvs._read_latest(self.camera, camera_types, metrics).bandwidth_mbps, 1.0)
+            self.camera.MV_CC_GetFloatValue.side_effect = None
+            self.camera.MV_CC_GetFloatValue.return_value = sdk_errors.MV_E_PARAMETER
+            frame = mvs._read_latest(self.camera, camera_types, mvs._CameraMetrics())
+            self.assertEqual((frame.fps, frame.exposure_us, frame.gain_db, frame.bandwidth_mbps, frame.pixels),
+                             (None, None, None, None, bytes(pixels)[:512 * 244]))
+
     async def test_stream_stops_before_handle_release_and_ignores_stale_sessions(self):
         request = {"device_id": self.gige["device_id"]}
         self.camera.MV_CC_GetImageBuffer.side_effect = lambda *_: Event().wait(0.01) or sdk_errors.MV_E_NODATA
@@ -161,7 +211,7 @@ class CameraConnectTests(unittest.IsolatedAsyncioTestCase):
         self.assertIsNone(controller.camera_service.current_stream())
         self.camera.MV_CC_GetImageBuffer.return_value = 0
         with self.assertRaisesRegex(RuntimeError, "Invalid MVS"):
-            mvs._read_latest(self.camera, camera_types)
+            mvs._read_latest(self.camera, camera_types, mvs._CameraMetrics())
         self.camera.MV_CC_FreeImageBuffer.assert_called_once()
         self.camera.MV_CC_CloseDevice.assert_not_called()
 
@@ -204,6 +254,44 @@ class CameraConnectTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(await camera_request(action="connection-status"), (200, stopped))
         self.camera.MV_CC_GetImageBuffer.side_effect = lambda *_: Event().wait(0.01) or sdk_errors.MV_E_NODATA
         self.assertEqual(await camera_request(request, "start-stream"), (200, dict(stopped, streaming=True)))
+
+    async def test_start_does_not_wait_for_optional_metric_reads(self):
+        request = {"device_id": self.gige["device_id"]}
+        pixels = (ctypes.c_ubyte * 2)(15, 34)
+        reading_fps, release_fps = Event(), Event()
+
+        def read(frame, timeout):
+            if self.camera.MV_CC_GetImageBuffer.call_count > 1:
+                Event().wait(timeout / 1000)
+                return sdk_errors.MV_E_NODATA
+            frame.pBufAddr = pixels
+            info = frame.stFrameInfo
+            info.nFrameLen, info.nWidth, info.nHeight, info.nFrameNum = 2, 2, 1, 1
+            info.enPixelType = camera_types.PixelType_Gvsp_Mono8
+            return 0
+
+        def get_float(key, value):
+            if key == "ResultingFrameRate":
+                reading_fps.set()
+                if not release_fps.wait(2):
+                    raise AssertionError("Start waited for the optional FPS read")
+                value.fCurValue = 30
+            return 0
+
+        self.camera.MV_CC_GetImageBuffer.side_effect = read
+        self.camera.MV_CC_GetFloatValue.side_effect = get_float
+        self.assertEqual((await camera_request(self.gige))[0], 200)
+        try:
+            self.assertEqual(await camera_request(request, "start-stream"),
+                             (200, dict(request, connected=True, streaming=True)))
+            self.assertTrue(await asyncio.to_thread(reading_fps.wait, 1))
+            self.camera.MV_CC_FreeImageBuffer.assert_called_once()
+        finally:
+            release_fps.set()
+        revision, frame = await asyncio.to_thread(mvs.current_stream().wait_next, 0)
+        self.assertEqual((revision, frame.pixels, frame.fps), (1, bytes(pixels), 30))
+        self.assertEqual(await camera_request(request, "stop-stream"),
+                         (200, dict(request, connected=True, streaming=False)))
 
     async def test_connect_once_using_scan_copy_and_release_on_shutdown(self):
         info = mvs._device_info_by_id[self.gige["device_id"]]
@@ -381,7 +469,7 @@ class CameraWebSocketTests(unittest.IsolatedAsyncioTestCase):
         }
         stream = Mock(device_id="cam", epoch=123, running=True)
         stream.wait_next.side_effect = [
-            (1, Frame(162, 1700000000000, 2, 1, "mono8", b"\x01\x02")),
+            (1, Frame(162, 1700000000000, 2, 1, "mono8", b"\x01\x02", 29.75, 3200.5, 0, 85.75)),
             (1, None),
             (4, Frame(165, 1700000000100, 2, 1, "mono8", b"\x03\x04")),
         ]
@@ -401,10 +489,16 @@ class CameraWebSocketTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(accepted["type"], "websocket.accept")
         self.assertEqual(stream.wait_next.call_args_list, [call(0), call(1), call(1)])
         common = {"type": "frame", "device_id": "cam", "stream_epoch": 123, "width": 2, "height": 1, "pixel_format": "mono8"}
-        self.assertEqual(json.loads(header1["text"]), dict(common, frame_index=162, captured_at_unix_ms=1700000000000))
+        self.assertEqual(json.loads(header1["text"]), dict(
+            common, frame_index=162, captured_at_unix_ms=1700000000000,
+            fps=29.75, exposure_us=3200.5, gain_db=0, bandwidth_mbps=85.75,
+        ))
         self.assertEqual(pixels1, {"type": "websocket.send", "bytes": b"\x01\x02"})
         self.assertEqual(json.loads(waiting["text"]), {"type": "waiting"})
-        self.assertEqual(json.loads(header2["text"]), dict(common, frame_index=165, captured_at_unix_ms=1700000000100))
+        self.assertEqual(json.loads(header2["text"]), dict(
+            common, frame_index=165, captured_at_unix_ms=1700000000100,
+            fps=None, exposure_us=None, gain_db=None, bandwidth_mbps=None,
+        ))
         self.assertEqual(pixels2, {"type": "websocket.send", "bytes": b"\x03\x04"})
 
 

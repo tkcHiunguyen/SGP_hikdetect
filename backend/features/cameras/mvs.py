@@ -2,11 +2,12 @@
 
 import ctypes
 import logging
+import math
 import time
 from collections import Counter
-from dataclasses import replace
+from dataclasses import dataclass, replace
 from ipaddress import IPv4Address
-from threading import Lock
+from threading import Event, Lock
 
 from .errors import MvsCleanupError
 from .schemas import CameraSummary
@@ -14,6 +15,7 @@ from .stream_runtime import Frame, StreamRuntime
 
 logger = logging.getLogger("uvicorn.hik")
 IMAGE_BUFFER_TIMEOUT_MS = 150
+METRICS_INTERVAL_SECONDS = 1
 
 _sdk_lock = Lock()  # Serialize lifecycle changes. Acquisition owns its handle until stop() joins.
 _device_info_by_id = {}
@@ -219,7 +221,43 @@ def connect_device(device_id: str) -> None:
         _active_camera = device_id, camera
 
 
-def _read_latest(camera, sdk) -> Frame | None:
+def _read_float(camera, sdk, key: str) -> float | None:
+    try:
+        value = sdk.MVCC_FLOATVALUE()
+        if camera.MV_CC_GetFloatValue(key, value):
+            return None
+    except (OSError, RuntimeError):
+        return None
+    current = value.fCurValue
+    return current if math.isfinite(current) and (key == "Gain" or current >= 0) else None
+
+
+@dataclass(slots=True)
+class _CameraMetrics:
+    """Camera readings and the capture rate for one acquisition session."""
+    sample_start_seconds: float | None = None
+    received_frames: int = 0
+    received_fps: float | None = None
+    fps: float | None = None
+    exposure_us: float | None = None
+    gain_db: float | None = None
+
+    def refresh(self, camera, sdk) -> None:
+        now = time.monotonic()
+        if self.sample_start_seconds is not None:
+            self.received_frames += 1
+            elapsed = now - self.sample_start_seconds
+            if elapsed < METRICS_INTERVAL_SECONDS:
+                return
+            self.received_fps = self.received_frames / elapsed
+        self.sample_start_seconds = now
+        self.received_frames = 0
+        self.fps = _read_float(camera, sdk, "ResultingFrameRate")
+        self.exposure_us = _read_float(camera, sdk, "ExposureTime")
+        self.gain_db = _read_float(camera, sdk, "Gain")
+
+
+def _read_latest(camera, sdk, metrics: _CameraMetrics, first_read_done: Event | None = None) -> Frame | None:
     frame = sdk.MV_FRAME_OUT()
     result = camera.MV_CC_GetImageBuffer(frame, IMAGE_BUFFER_TIMEOUT_MS) & 0xFFFFFFFF
     if result in (sdk.MV_E_NODATA, sdk.MV_E_ABNORMAL_IMAGE):
@@ -260,9 +298,21 @@ def _read_latest(camera, sdk) -> Frame | None:
             if params.nDstLen != len(output):
                 raise RuntimeError("Incomplete MVS converted image")
             fmt, pixels = "rgb8", bytes(output)
-        return Frame(info.nFrameNum, captured_at_unix_ms, width, height, fmt, pixels)
+        index, exposure, gain = info.nFrameNum, info.fExposureTime, info.fGain
     finally:
         _check(camera.MV_CC_FreeImageBuffer(frame), "MV_CC_FreeImageBuffer")
+    # Start depends on a successful capture and buffer release, not on optional node reads.
+    if first_read_done is not None and not first_read_done.is_set():
+        first_read_done.set()
+    metrics.refresh(camera, sdk)
+    # MVS zero-fills missing chunk fields. Only a successful Gain read can confirm 0 dB.
+    return Frame(
+        index, captured_at_unix_ms, width, height, fmt, pixels, fps=metrics.fps,
+        exposure_us=exposure if math.isfinite(exposure) and exposure > 0 else metrics.exposure_us,
+        gain_db=gain if math.isfinite(gain) and gain != 0 else metrics.gain_db,
+        # MVS uses the original frame length, before conversion to browser pixels.
+        bandwidth_mbps=size * metrics.received_fps * 8 / 1_000_000 if metrics.received_fps is not None else None,
+    )
 
 
 def set_streaming(device_id: str, enabled: bool) -> None:
@@ -279,7 +329,8 @@ def set_streaming(device_id: str, enabled: bool) -> None:
         _stop_grabbing_locked(camera)
         sdk = _get_sdk()
         _check(camera.MV_CC_SetGrabStrategy(sdk.MV_GrabStrategy_LatestImagesOnly), "MV_CC_SetGrabStrategy")
-        session = StreamRuntime(device_id, lambda: _read_latest(camera, sdk))
+        metrics = _CameraMetrics()
+        session = StreamRuntime(device_id, lambda ready: _read_latest(camera, sdk, metrics, ready))
         _check(camera.MV_CC_StartGrabbing(), "MV_CC_StartGrabbing")
         _grabbing = True
         try:

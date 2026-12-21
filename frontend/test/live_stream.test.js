@@ -1,8 +1,34 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { effectScope, nextTick, reactive, ref, shallowRef } from 'vue'
+import vue from '@vitejs/plugin-vue'
+import { createServer } from 'vite'
+import { effectScope, h, nextTick, reactive, ref, shallowRef } from 'vue'
+import { renderToString } from 'vue/server-renderer'
 import { openCameraStream } from '../src/services/camera/cameraStreamSocket.js'
 import { useCameraPreview } from '../src/features/stream/live_stream/useCameraPreview.js'
+
+test('live header renders zero gain, bandwidth precision and missing readings', async t => {
+  const server = await createServer({
+    configFile: false,
+    plugins: [vue()],
+    optimizeDeps: { noDiscovery: true },
+    server: { middlewareMode: true, watch: null, ws: false },
+  })
+  t.after(() => server.close())
+  const { default: Metrics } = await server.ssrLoadModule('/src/features/stream/live_stream/components/StreamDisplayMetrics.vue')
+  async function render(frameInfo) {
+    const html = await renderToString(h(Metrics, { frameInfo }))
+    return html.replace(/<[^>]+>|&nbsp;/g, ' ').replace(/\s+/g, ' ').trim()
+  }
+
+  const frame = { frame_index: 162, width: 1600, height: 1200 }
+  assert.equal(await render({ ...frame, fps: 50.493, exposure_us: 1163, gain_db: 0, bandwidth_mbps: 783.36 }),
+    'FPS 50.49 FRAME 162 EXPOSURE 1163 us GAIN 0 dB BANDWIDTH 783.4 Mbps SIZE 1600 x 1200')
+  assert.match(await render({ ...frame, bandwidth_mbps: 768 }), /BANDWIDTH 768\.0 Mbps/)
+  assert.equal(await render({ ...frame, fps: null, exposure_us: null, gain_db: null, bandwidth_mbps: null }),
+    'FPS -- FRAME 162 EXPOSURE -- us GAIN -- dB BANDWIDTH -- Mbps SIZE 1600 x 1200')
+  assert.equal(await render(null), 'FPS -- FRAME -- EXPOSURE -- us GAIN -- dB BANDWIDTH -- Mbps SIZE -- x --')
+})
 
 test('preview accepts skipped or missing frame numbers and pulls again only after drawing', t => {
   const socket = { readyState: WebSocket.OPEN, send: t.mock.fn(), close: t.mock.fn() }
@@ -23,21 +49,25 @@ test('preview accepts skipped or missing frame numbers and pulls again only afte
     width: 2, height: 1, pixel_format: 'mono8',
   }
   socket.onopen()
-  const frameNumbers = [162, 165, undefined, null, 0]
-  for (const [i, frameIndex] of frameNumbers.entries()) {
+  const metrics = { fps: 29.75, exposure_us: 3200.5, gain_db: 0, bandwidth_mbps: 85.75 }
+  const unavailable = { fps: null, exposure_us: null, gain_db: null, bandwidth_mbps: null }
+  const invalid = { fps: '30', exposure_us: -1, gain_db: false, bandwidth_mbps: -1 }
+  const frames = [[162, metrics], [165, unavailable], [undefined], [null], [0, invalid, unavailable]]
+  for (const [i, [frameIndex, readings, expected = readings]] of frames.entries()) {
     assert.deepEqual(socket.send.mock.calls[i].arguments, ['next'])
-    socket.onmessage({ data: JSON.stringify({ ...header, frame_index: frameIndex }) })
+    socket.onmessage({ data: JSON.stringify({ ...header, frame_index: frameIndex, ...readings }) })
     assert.equal(draw.mock.callCount(), i)
     const pixels = new Uint8Array([i, 7])
     socket.onmessage({ data: pixels.buffer })
     assert.equal(draw.mock.callCount(), i + 1)
     const [info, received] = draw.mock.calls[i].arguments
     assert.equal(info.frame_index, frameIndex)
+    if (expected) assert.deepEqual(info, { ...header, frame_index: frameIndex, ...expected })
     assert.deepEqual(received, pixels)
     assert.equal(socket.send.mock.callCount(), i + 1)
     requestAnimationFrame.mock.calls[i].arguments[0]()
   }
-  assert.equal(socket.send.mock.callCount(), frameNumbers.length + 1)
+  assert.equal(socket.send.mock.callCount(), frames.length + 1)
   assert.equal(socket.close.mock.callCount(), 0)
   t.mock.method(console, 'log', () => {})
   socket.onmessage({ data: JSON.stringify({ ...header, frame_index: -1 }) })

@@ -76,7 +76,7 @@ POST only `{"device_id":"GigE:mac:02:AB:CD:EF:00:01"}` to `/api/camera/disconnec
 
 Gửi `{"device_id":"GigE:mac:02:AB:CD:EF:00:01"}` tới `POST /api/camera/start-stream` hoặc `POST /api/camera/stop-stream`. Cả hai trả về trạng thái kết nối ở trên. ID khác camera đang mở hoặc chưa kết nối trả 409. Stop giữ kết nối. Khi ngắt camera, backend dừng luồng đọc trước khi đóng và hủy handle.
 
-Start chờ lần đọc đầu tiên hoàn tất. SDK chưa có ảnh vẫn là kết quả hợp lệ. Nếu lần đọc đầu lỗi hoặc quá hạn, Start trả 503. Khi luồng đọc đã dừng, `streaming` chuyển về `false` kể cả khi SDK báo lỗi Stop (503). Backend phải dừng được phiên thu của SDK trước khi cho phép Start lần nữa.
+Start chờ lần đọc ảnh đầu tiên. Nếu có ảnh, backend xác nhận Start sau khi sao chép ảnh và trả buffer cho SDK, trước khi đọc các thông số tùy chọn. Frame đầu tiên được gửi kèm thông số sau khi đọc xong. SDK chưa có ảnh vẫn là kết quả hợp lệ. Nếu lần đọc ảnh đầu lỗi hoặc quá hạn, Start trả 503. Khi luồng đọc đã dừng, `streaming` chuyển về `false` kể cả khi SDK báo lỗi Stop (503). Backend phải dừng được phiên thu của SDK trước khi cho phép Start lần nữa.
 
 MVS dùng `MV_GrabStrategy_LatestImagesOnly`. Nếu luồng đọc chậm, SDK có thể bỏ qua ảnh cũ. Luồng đọc sao chép pixel hợp lệ, trả buffer cho SDK bằng `MV_CC_FreeImageBuffer()` rồi thay thế frame trong một ô nhớ dùng chung. Không ghi đĩa hay lưu lịch sử. Mỗi client chỉ giữ thêm tham chiếu tới frame đang gửi.
 
@@ -84,6 +84,17 @@ WebSocket cùng nguồn `/ws/camera/stream?device_id=<ID đã mã hóa URL>` ph�
 
 1. JSON có `type="frame"`, `device_id`, `stream_epoch`, `captured_at_unix_ms` (thời điểm backend nhận ảnh), `width`, `height` và `pixel_format`. MVS gửi thêm `frame_index` là số nguyên không âm, có thể nhảy từ 162 lên 165. Nếu trường này thiếu hoặc bằng `null`, FE vẫn vẽ ảnh và hiển thị `FRAME --`.
 2. Pixel nhị phân theo hàng từ trên xuống, mỗi pixel có 1 byte với `mono8` hoặc 3 byte với `rgb8` và `bgr8`.
+
+Metadata của mỗi ảnh còn có bốn trường tùy chọn. Backend đọc các node MVS khi có ảnh đầu tiên rồi tối đa một lần mỗi giây trong phiên. Trường thiếu hoặc lỗi có giá trị `null`, hiển thị `--` và không làm gián đoạn ảnh.
+
+| Trường | Nguồn dữ liệu |
+| --- | --- |
+| `fps` | `ResultingFrameRate` là tốc độ tối đa theo cấu hình hiện tại. Tần số trigger có thể thấp hơn. |
+| `exposure_us` | `fExposureTime` của ảnh nếu có, nếu thiếu thì đọc `ExposureTime` (µs). |
+| `gain_db` | `fGain` của ảnh nếu có. MVS cũng điền 0 khi thiếu dữ liệu nên dùng node `Gain` để xác nhận cả giá trị 0 dB. |
+| `bandwidth_mbps` | Số byte của ảnh gốc (`nFrameLenEx` hoặc `nFrameLen`) × số ảnh thu được mỗi giây × 8 / 1.000.000. FE hiển thị một chữ số thập phân, đơn vị Mbps. |
+
+Mỗi phiên thu bắt đầu đo từ ảnh hợp lệ đầu tiên. Sau ít nhất một giây, backend chia số ảnh hợp lệ nhận thêm cho thời gian thực tế đã trôi qua và bắt đầu khoảng đo mới. Trong lúc chờ kết quả đầu tiên, BW là `null`. Tốc độ đo này chỉ dùng cho BW. Ô FPS vẫn hiển thị `ResultingFrameRate` do camera trả về.
 
 ## Kiểm tra
 

@@ -35,6 +35,11 @@ export function openCameraStream(deviceId, draw, onClose) {
         if (!isFrame(header, deviceId) || (epoch && header.stream_epoch !== epoch)) {
           throw new SyntaxError('Invalid frame header')
         }
+        // A bad optional reading must not discard an otherwise valid image.
+        for (const key of ['fps', 'exposure_us', 'gain_db', 'bandwidth_mbps']) {
+          const value = header[key]
+          if (value != null && (!Number.isFinite(value) || (key !== 'gain_db' && value < 0))) header[key] = null
+        }
         epoch = header.stream_epoch
         info = header
         return

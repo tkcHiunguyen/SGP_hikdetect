@@ -2,21 +2,29 @@
 import { computed } from 'vue'
 
 const props = defineProps({ frameInfo: Object })
-const displayMetrics = computed(() => [
-  { label: 'FPS', value: '--' },
-  { label: 'FRAME', value: props.frameInfo?.frame_index ?? '--' },
-  { label: 'EXPOSURE', value: '--', unit: 'us' },
-  { label: 'GAIN', value: '--', unit: 'dB' },
-  { label: 'BANDWIDTH', value: '--', unit: 'Mbps' },
-  { label: 'SIZE', value: props.frameInfo ? props.frameInfo.width + ' x ' + props.frameInfo.height : '-- x --' },
-])
+
+function displayMetric(value) {
+  return Number.isFinite(value) ? Number(value.toFixed(2)) : '--'
+}
+
+const displayMetrics = computed(() => {
+  const frame = props.frameInfo
+  return [
+    { label: 'FPS', value: displayMetric(frame?.fps) },
+    { label: 'FRAME', value: frame?.frame_index ?? '--' },
+    { label: 'EXPOSURE', value: displayMetric(frame?.exposure_us), unit: 'us' },
+    { label: 'GAIN', value: displayMetric(frame?.gain_db), unit: 'dB' },
+    { label: 'BANDWIDTH', value: frame?.bandwidth_mbps?.toFixed(1) ?? '--', unit: 'Mbps' },
+    { label: 'SIZE', value: frame ? frame.width + ' x ' + frame.height : '-- x --' },
+  ]
+})
 </script>
 
 <template>
   <div class="stream-display-metrics flex min-w-0 flex-1 flex-wrap justify-end gap-2" aria-label="Stream metrics">
     <div v-for="metric in displayMetrics" :key="metric.label" class="stream-display-metric">
       <span>{{ metric.label }}</span>
-      <strong>{{ metric.value }}<small v-if="metric.unit"> {{ metric.unit }}</small></strong>
+      <strong>{{ metric.value }}<small v-if="metric.unit">&nbsp;{{ metric.unit }}</small></strong>
     </div>
   </div>
 </template>

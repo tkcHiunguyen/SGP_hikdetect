@@ -107,6 +107,8 @@ async def stream_camera_frames(websocket: WebSocket) -> None:
                 "type": "frame", "device_id": stream.device_id, "stream_epoch": stream.epoch,
                 "frame_index": frame.frame_index, "captured_at_unix_ms": frame.captured_at_unix_ms,
                 "width": frame.width, "height": frame.height, "pixel_format": frame.pixel_format,
+                "fps": frame.fps, "exposure_us": frame.exposure_us, "gain_db": frame.gain_db,
+                "bandwidth_mbps": frame.bandwidth_mbps,
             })
             await websocket.send_bytes(frame.pixels)
             del frame  # Release this viewer's reference before it asks for another image.

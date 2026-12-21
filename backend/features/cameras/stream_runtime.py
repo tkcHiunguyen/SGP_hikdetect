@@ -19,10 +19,14 @@ class Frame:
     height: int
     pixel_format: str
     pixels: bytes
+    fps: float | None = None
+    exposure_us: float | None = None
+    gain_db: float | None = None
+    bandwidth_mbps: float | None = None
 
 
 class StreamRuntime:
-    def __init__(self, device_id: str, read: Callable[[], Frame | None]):
+    def __init__(self, device_id: str, read: Callable[[Event], Frame | None]):
         self.device_id = device_id
         self.epoch = monotonic_ns() // 1000
         self._ready = Condition()
@@ -47,10 +51,10 @@ class StreamRuntime:
         if not self.running:
             raise RuntimeError("Camera acquisition stopped during startup")
 
-    def _capture(self, read: Callable[[], Frame | None]) -> None:
+    def _capture(self, read: Callable[[Event], Frame | None]) -> None:
         try:
             while self.running:
-                frame = read()
+                frame = read(self._first_read_done)
                 if frame is not None:
                     with self._ready:
                         self._latest = frame
