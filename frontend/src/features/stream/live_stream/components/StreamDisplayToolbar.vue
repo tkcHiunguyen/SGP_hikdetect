@@ -91,7 +91,8 @@ const toolGroups = reactive([
   {
     label: 'Orientation',
     tools: [
-      { label: 'Reset view', icon: resetImage, motion: 'reset' },
+      // Reset view uses the same Fit command and clears the pan offset.
+      { label: 'Reset view', icon: resetImage, motion: 'reset', disabled: zoomDisabled, run: handleFitZoom },
       { label: 'Rotate left 90°', icon: rotateLeft, motion: 'rotate-left' },
       { label: 'Rotate right 90°', icon: rotateRight, motion: 'rotate-right' },
     ],
