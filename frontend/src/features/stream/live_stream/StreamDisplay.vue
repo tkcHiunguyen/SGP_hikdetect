@@ -8,8 +8,8 @@ import { useViewportZoom } from './useViewportZoom.js'
 
 const hidden = ref(false)
 const frameInfo = shallowRef(null)
-// The toolbar and viewport share one zoom state for the current preview.
-const { controls, view, handleZoom, handlePan, handleResize } = useViewportZoom(frameInfo)
+// The toolbar and viewport share the current preview's zoom, pan and rotation.
+const { controls, view, handleZoom, handleRotate, handlePan, handleResize } = useViewportZoom(frameInfo)
 </script>
 
 <template>
@@ -18,7 +18,7 @@ const { controls, view, handleZoom, handlePan, handleResize } = useViewportZoom(
       <StreamDisplayMetrics :frame-info="frameInfo" />
     </template>
     <div class="grid h-full min-h-0 min-w-0 grid-rows-[auto_minmax(0,1fr)] gap-2">
-      <StreamDisplayToolbar v-model:hidden="hidden" :zoom="controls" @zoom="handleZoom" />
+      <StreamDisplayToolbar v-model:hidden="hidden" :zoom="controls" @zoom="handleZoom" @rotate="handleRotate" />
       <StreamDisplayViewport
         :hidden="hidden"
         :view="view"

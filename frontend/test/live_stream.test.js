@@ -71,6 +71,55 @@ test('zoom keeps the anchor, constrains pan and preserves the view only within t
   assert.equal(view.value.transform, '')
 })
 
+test('rotation fits the oriented frame and keeps zoom and pan in screen coordinates', async t => {
+  const scope = effectScope()
+  t.after(() => scope.stop())
+  const frame = shallowRef({ device_id: 'cam', stream_epoch: 1, width: 1600, height: 1200 })
+  const { controls, view, handleZoom, handleRotate, handlePan, handleResize } = scope.run(() => useViewportZoom(frame))
+  handleResize(1000, 600)
+  handleRotate(-1)
+  assert.equal(view.value.transform, 'translate(0px, 0px) scale(0.75) rotate(270deg)')
+  handleZoom('out', 0, 0, 3)
+  assert.equal(controls.value.label, '23%') // 22.5% at the zoom floor.
+  assert.equal(controls.value.canZoomOut, false)
+  handleZoom('fit')
+  handleRotate(1)
+  assert.equal(view.value.transform, '')
+
+  handleZoom('actual')
+  handlePan(80, -50)
+  handleRotate(1)
+  assert.equal(controls.value.isActual, true)
+  assert.equal(view.value.transform, 'translate(50px, 80px) scale(2) rotate(90deg)')
+  handlePan(2000, -2000)
+  assert.equal(view.value.transform, 'translate(100px, -500px) scale(2) rotate(90deg)')
+  handleZoom('fit')
+  assert.equal(controls.value.isFit, true)
+  assert.equal(view.value.transform, 'translate(0px, 0px) scale(0.75) rotate(90deg)')
+
+  const first = frame.value
+  frame.value = null
+  await nextTick()
+  handleRotate(1)
+  frame.value = { ...first, frame_index: 2 }
+  await nextTick()
+  assert.match(view.value.transform, /rotate\(90deg\)/)
+
+  handleZoom('actual')
+  handlePan(40, 60)
+  frame.value = { ...first, width: 1280, height: 960 }
+  await nextTick()
+  assert.equal(controls.value.isFit, true)
+  assert.equal(view.value.transform, 'translate(0px, 0px) scale(0.75) rotate(90deg)')
+  frame.value = { ...frame.value, stream_epoch: 2 }
+  await nextTick()
+  assert.equal(view.value.transform, '')
+  handleRotate(-1)
+  frame.value = { ...frame.value, device_id: 'other' }
+  await nextTick()
+  assert.equal(view.value.transform, '')
+})
+
 test('live header renders zero gain, bandwidth precision and missing readings', async t => {
   const server = await createServer({
     configFile: false,

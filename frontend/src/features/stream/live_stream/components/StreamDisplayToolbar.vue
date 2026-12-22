@@ -27,10 +27,10 @@ import AppToolbar from '@/components/ui/AppToolbar.vue'
 import AppTooltip from '@/components/ui/AppTooltip.vue'
 
 const props = defineProps({ zoom: { type: Object, required: true } })
-const emit = defineEmits(['zoom'])
+const emit = defineEmits(['zoom', 'rotate'])
 const cameras = useCameraStore()
 const hidden = defineModel('hidden', { type: Boolean, default: false })
-const zoomDisabled = computed(() => props.zoom.disabled)
+const viewDisabled = computed(() => props.zoom.disabled)
 
 // Zoom toolbar actions. useViewportZoom handles both button and viewport commands.
 function handleFitZoom() {
@@ -47,6 +47,15 @@ function handleZoomIn() {
 
 function handleActualZoom() {
   emit('zoom', 'actual')
+}
+
+// Rotate left and Rotate right by one quarter turn.
+function handleRotateLeft() {
+  emit('rotate', -1)
+}
+
+function handleRotateRight() {
+  emit('rotate', 1)
 }
 
 // Button labels and icons. Tools without run or alternate only display a tooltip and icon.
@@ -92,9 +101,9 @@ const toolGroups = reactive([
     label: 'Orientation',
     tools: [
       // Reset view uses the same Fit command and clears the pan offset.
-      { label: 'Reset view', icon: resetImage, motion: 'reset', disabled: zoomDisabled, run: handleFitZoom },
-      { label: 'Rotate left 90°', icon: rotateLeft, motion: 'rotate-left' },
-      { label: 'Rotate right 90°', icon: rotateRight, motion: 'rotate-right' },
+      { label: 'Reset view', icon: resetImage, motion: 'reset', disabled: viewDisabled, run: handleFitZoom },
+      { label: 'Rotate left 90°', icon: rotateLeft, motion: 'rotate-left', disabled: viewDisabled, run: handleRotateLeft },
+      { label: 'Rotate right 90°', icon: rotateRight, motion: 'rotate-right', disabled: viewDisabled, run: handleRotateRight },
     ],
   },
   {
@@ -103,7 +112,7 @@ const toolGroups = reactive([
       {
         label: 'Fit window', icon: fitToWindow, motion: 'fit',
         pressed: computed(() => props.zoom.isFit),
-        disabled: zoomDisabled, run: handleFitZoom,
+        disabled: viewDisabled, run: handleFitZoom,
       },
       {
         label: 'Zoom out', icon: zoomOut, motion: 'zoom-out',
@@ -117,7 +126,7 @@ const toolGroups = reactive([
       {
         label: 'Actual size (1:1)', icon: actualSize, motion: 'focus',
         pressed: computed(() => props.zoom.isActual),
-        disabled: zoomDisabled, run: handleActualZoom,
+        disabled: viewDisabled, run: handleActualZoom,
       },
     ],
   },

@@ -4,40 +4,56 @@ const ZOOM_STEP = 1.25
 const MAX_ZOOM = 8
 const MIN_FIT_FRACTION = 0.6
 
+// Correct floating-point drift at half percentages in the zoom label only.
+function formatZoom(ratio) {
+  const percent = ratio * 100
+  return Math.round(percent + percent * Number.EPSILON) + '%'
+}
+
 // Pan limits keep small images centered and prevent dragging past an edge.
 function clampPan(offset, extent) {
   const limit = Math.max(0, extent / 2)
   return Math.max(-limit, Math.min(limit, offset))
 }
 
-// Zoom level, toolbar state and canvas transform for one live view.
+// Zoom, pan and rotation for one live view.
 export function useViewportZoom(frameInfo) {
   const image = shallowRef(null)
   const box = shallowRef({ width: 0, height: 0, dpr: 1 })
   // Zoom is in screen pixels per source pixel. Offsets are CSS pixels from the viewport center.
   const zoom = ref(null)
+  const turns = ref(0)
   const x = ref(0)
   const y = ref(0)
-  const fit = computed(() => image.value
-    ? Math.min(box.value.width / image.value.width, box.value.height / image.value.height) * box.value.dpr
-    : 0)
+
+  // CSS object-contain fits the original image before the canvas is rotated.
+  function fitRatio({ width, height }) {
+    return Math.min(box.value.width / width, box.value.height / height) * box.value.dpr
+  }
+
+  const oriented = computed(() => turns.value % 2
+    ? { width: image.value.height, height: image.value.width } : image.value)
+  const fit = computed(() => image.value ? fitRatio(oriented.value) : 0)
   const ready = computed(() => !!frameInfo.value && fit.value > 0)
   const ratio = computed(() => zoom.value ?? fit.value)
   const minimum = computed(() => Math.min(1, fit.value * MIN_FIT_FRACTION))
   const controls = computed(() => ({
-    label: !ready.value || zoom.value === null ? 'Fit' : Math.round(ratio.value * 100) + '%',
+    label: !ready.value || zoom.value === null ? 'Fit' : formatZoom(ratio.value),
     isFit: ready.value && zoom.value === null,
     isActual: ready.value && zoom.value === 1,
     disabled: !ready.value,
     canZoomIn: ready.value && ratio.value < MAX_ZOOM,
     canZoomOut: ready.value && ratio.value > minimum.value,
   }))
-  const view = computed(() => ({
-    canPan: ready.value && ratio.value > fit.value,
-    pixelated: ready.value && zoom.value >= 1,
-    transform: ready.value && zoom.value !== null
-      ? `translate(${x.value}px, ${y.value}px) scale(${ratio.value / fit.value})` : '',
-  }))
+  const view = computed(() => {
+    const rotate = turns.value ? ` rotate(${turns.value * 90}deg)` : ''
+    return {
+      canPan: ready.value && ratio.value > fit.value,
+      pixelated: ready.value && zoom.value >= 1,
+      transform: ready.value && (zoom.value !== null || turns.value)
+        ? `translate(${x.value}px, ${y.value}px) scale(${ratio.value / fitRatio(image.value)})${rotate}` : '',
+    }
+  })
 
   // Fit window restores automatic sizing and centers the image.
   function reset() {
@@ -45,12 +61,13 @@ export function useViewportZoom(frameInfo) {
     x.value = y.value = 0
   }
 
-  // Hide image and Show image keep the zoom for the same camera, stream and frame size.
+  // Keep rotation for the current stream. A new frame size only resets zoom and pan.
   watch(frameInfo, frame => {
     if (!frame) return
     const previous = image.value
-    if (previous && frame.device_id === previous.device_id && frame.stream_epoch === previous.stream_epoch
-      && frame.width === previous.width && frame.height === previous.height) return
+    if (!previous || frame.device_id !== previous.device_id || frame.stream_epoch !== previous.stream_epoch) {
+      turns.value = 0
+    } else if (frame.width === previous.width && frame.height === previous.height) return
     image.value = frame
     reset()
   }, { immediate: true })
@@ -58,8 +75,17 @@ export function useViewportZoom(frameInfo) {
   // Shared pan bounds for dragging, zooming and resizing.
   function moveTo(left, top) {
     const scale = ratio.value / box.value.dpr
-    x.value = clampPan(left, image.value.width * scale - box.value.width)
-    y.value = clampPan(top, image.value.height * scale - box.value.height)
+    x.value = clampPan(left, oriented.value.width * scale - box.value.width)
+    y.value = clampPan(top, oriented.value.height * scale - box.value.height)
+  }
+
+  // Rotate left or right around the viewport center, keeping the same pixel in focus where possible.
+  function handleRotate(direction) {
+    if (!ready.value || (direction !== -1 && direction !== 1)) return
+    turns.value = (turns.value + direction + 4) % 4
+    if (zoom.value === null) return
+    zoom.value = Math.max(minimum.value, zoom.value)
+    moveTo(-direction * y.value, direction * x.value)
   }
 
   // Reapply the zoom floor and convert pan offsets to the new display scale.
@@ -92,5 +118,5 @@ export function useViewportZoom(frameInfo) {
     if (view.value.canPan) moveTo(x.value + dx, y.value + dy)
   }
 
-  return { controls, view, handleZoom, handlePan, handleResize }
+  return { controls, view, handleZoom, handleRotate, handlePan, handleResize }
 }
