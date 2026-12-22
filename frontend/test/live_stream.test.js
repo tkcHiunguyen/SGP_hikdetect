@@ -213,10 +213,11 @@ test('preview retries remote closure with backoff and cancels retries when hidde
     delete globalThis.cancelAnimationFrame
   })
   const emit = t.mock.fn()
-  const { hasFrame, loading } = scope.run(() => useCameraPreview(cameras, hidden, viewport, emit))
+  const { hasFrame, loading, captureFrame } = scope.run(() => useCameraPreview(cameras, hidden, viewport, emit))
   const renderFrame = t.mock.fn()
   const canvas = {
     width: 2, height: 1,
+    toBlob: t.mock.fn((callback, type) => callback(new Blob(['frame'], { type }))),
     getContext: t.mock.fn(type => type === 'webgl2' ? null : {
       createImageData: () => ({ data: new Uint8ClampedArray(8) }), putImageData: renderFrame,
     }),
@@ -238,6 +239,8 @@ test('preview retries remote closure with backoff and cancels retries when hidde
 
   assert.equal(loading.value, true)
   draw(sockets[0])
+  assert.equal(captureFrame(), undefined)
+  assert.equal(canvas.toBlob.mock.callCount(), 0)
   t.mock.timers.tick(999)
   frame.frame_index = 165
   draw(sockets[0])
@@ -247,7 +250,11 @@ test('preview retries remote closure with backoff and cancels retries when hidde
   assert.equal(hasFrame.value, true)
   assert.equal(loading.value, false)
   assert.deepEqual(emit.mock.calls.at(-1).arguments, ['frame', frame])
+  assert.equal((await captureFrame()).type, 'image/png')
+  assert.equal(renderFrame.mock.callCount(), 2)
   disconnect(sockets[0])
+  assert.equal(captureFrame(), undefined)
+  assert.equal(canvas.toBlob.mock.callCount(), 1)
   t.mock.timers.tick(249)
   assert.equal(sockets.length, 1)
   t.mock.timers.tick(1)

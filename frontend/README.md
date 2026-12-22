@@ -54,6 +54,8 @@ Nếu riêng kênh xem ảnh bị ngắt, FE thử mở lại tối đa 5 lần 
 
 **Hide image** hoặc rời trang Stream sẽ đóng kênh xem ảnh. Backend vẫn thu và thay thế frame mới nhất. **Show image** mở lại kênh và hiển thị ảnh ngay khi nhận được. Cả **Hide image** và **Show image** đều không mở popup.
 
+**Save frame** tải ảnh đang hiển thị dưới dạng PNG, giữ nguyên kích thước và hướng camera. Zoom, kéo ảnh, xoay và lưới nền chỉ áp dụng cho giao diện. Tên file gồm thời điểm backend nhận ảnh (mili giây Unix) và số frame nếu có. Trình duyệt dùng cài đặt tải xuống hiện tại. Cửa sổ desktop mở hộp thoại chọn nơi lưu.
+
 **Stop acquisition** dừng thu ảnh và giữ camera kết nối. Popup **Stopping camera stream** hiện ngay khi bấm, kể cả khi đã ẩn ảnh. Popup chỉ đóng khi yêu cầu kết thúc và đã hiển thị ít nhất 1 giây.
 
 ## Gọi component UI

@@ -18,6 +18,12 @@ export function useCameraPreview(cameras, hidden, viewport, emit) {
   const loading = ref(false)
   const streamId = computed(() => cameras.streaming ? cameras.connectedDeviceId : null)
   const deviceId = computed(() => hidden.value ? null : streamId.value)
+  let renderer
+
+  // Save frame only while this preview has a visible image.
+  function captureFrame() {
+    if (deviceId.value && hasFrame.value && !stopping.value) return renderer.captureFrame()
+  }
 
   // Show image reopens the preview without starting a new acquisition.
   let loadingPending
@@ -56,7 +62,6 @@ export function useCameraPreview(cameras, hidden, viewport, emit) {
     let retryTimer
     let retries = 0
     let stop
-    let draw
     let pendingFrame = null
     let minTimer
     let maxTimer
@@ -86,8 +91,8 @@ export function useCameraPreview(cameras, hidden, viewport, emit) {
     function open() {
       if (disposed) return
       stop = openCameraStream(id, (info, pixels) => {
-        draw ??= useFrameRenderer(canvas)
-        draw(info, pixels)
+        renderer ??= useFrameRenderer(canvas)
+        renderer.draw(info, pixels)
         retries = 0
         if (minTimer !== undefined) {
           pendingFrame = info
@@ -110,8 +115,9 @@ export function useCameraPreview(cameras, hidden, viewport, emit) {
       finishLoading()
       clearTimeout(retryTimer)
       stop?.()
+      renderer = undefined
     })
   }, { flush: 'post' })
 
-  return { deviceId, hasFrame, loading, stopping }
+  return { deviceId, hasFrame, loading, stopping, captureFrame }
 }

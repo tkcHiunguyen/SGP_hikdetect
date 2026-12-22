@@ -18,6 +18,11 @@ void main() {
   color = vec4(layoutId == 0 ? p.rrr : layoutId == 2 ? p.bgr : p, 1.0);
 }`
 
+// Paint the current texture at camera resolution for preview or capture.
+function drawTexture(gl) {
+  gl.drawArrays(gl.TRIANGLES, 0, 3)
+}
+
 // WebGL2 preview. Reuse the texture while the frame size and pixel format are stable.
 function createTextureRenderer(gl) {
   const program = gl.createProgram()
@@ -51,7 +56,7 @@ function createTextureRenderer(gl) {
     } else {
       gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, width, height, source, gl.UNSIGNED_BYTE, pixels)
     }
-    gl.drawArrays(gl.TRIANGLES, 0, 3)
+    drawTexture(gl)
   }
 }
 
@@ -77,7 +82,7 @@ function createCanvasRenderer(context) {
 export function useFrameRenderer(canvas) {
   const gl = canvas.getContext('webgl2', { alpha: false, antialias: false })
   const render = gl ? createTextureRenderer(gl) : createCanvasRenderer(canvas.getContext('2d', { alpha: false }))
-  return (info, pixels) => {
+  function draw(info, pixels) {
     const resized = canvas.width !== info.width || canvas.height !== info.height
     if (resized) {
       canvas.width = info.width
@@ -85,4 +90,13 @@ export function useFrameRenderer(canvas) {
     }
     render(info, pixels, resized)
   }
+
+  // Save frame. WebGL can discard the drawing buffer after display, but keeps the texture.
+  function captureFrame() {
+    if (gl?.isContextLost()) throw new Error('WebGL context lost')
+    if (gl) drawTexture(gl)
+    return new Promise(resolve => canvas.toBlob(resolve, 'image/png'))
+  }
+
+  return { draw, captureFrame }
 }

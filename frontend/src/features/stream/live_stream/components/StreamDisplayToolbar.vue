@@ -26,8 +26,8 @@ import AppIcon from '@/components/ui/AppIcon.vue'
 import AppToolbar from '@/components/ui/AppToolbar.vue'
 import AppTooltip from '@/components/ui/AppTooltip.vue'
 
-const props = defineProps({ zoom: { type: Object, required: true } })
-const emit = defineEmits(['zoom', 'rotate'])
+const props = defineProps({ captureDisabled: Boolean, zoom: { type: Object, required: true } })
+const emit = defineEmits(['capture', 'zoom', 'rotate'])
 const cameras = useCameraStore()
 const hidden = defineModel('hidden', { type: Boolean, default: false })
 const viewDisabled = computed(() => props.zoom.disabled)
@@ -58,6 +58,11 @@ function handleRotateRight() {
   emit('rotate', 1)
 }
 
+// Save frame downloads the current camera canvas at its original resolution.
+function handleCaptureFrame() {
+  emit('capture')
+}
+
 // Button labels and icons. Tools without run or alternate only display a tooltip and icon.
 const toolGroups = reactive([
   {
@@ -77,7 +82,10 @@ const toolGroups = reactive([
         label: 'Hide image', icon: eyeClosed, motion: 'blink',
         alternate: { label: 'Show image', icon: eye, motion: 'blink' },
       },
-      { label: 'Save frame', icon: capture, motion: 'shutter' },
+      {
+        label: 'Save frame', icon: capture, motion: 'shutter', run: handleCaptureFrame,
+        disabled: computed(() => props.captureDisabled || cameras.connectionBusy),
+      },
       {
         label: 'Start recording', icon: record, motion: 'pulse',
         alternate: { label: 'Stop recording', icon: stopCircle, motion: 'stop', color: 'var(--hk-danger-border)' },

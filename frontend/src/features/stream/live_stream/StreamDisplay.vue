@@ -1,5 +1,5 @@
 <script setup>
-import { ref, shallowRef } from 'vue'
+import { ref, shallowRef, useTemplateRef } from 'vue'
 import AppPanel from '@/components/ui/AppPanel.vue'
 import StreamDisplayMetrics from './components/StreamDisplayMetrics.vue'
 import StreamDisplayToolbar from './components/StreamDisplayToolbar.vue'
@@ -8,8 +8,33 @@ import { useViewportZoom } from './useViewportZoom.js'
 
 const hidden = ref(false)
 const frameInfo = shallowRef(null)
+const viewport = useTemplateRef('viewport')
+const saving = ref(false)
 // The toolbar and viewport share the current preview's zoom, pan and rotation.
 const { controls, view, handleZoom, handleRotate, handlePan, handleResize } = useViewportZoom(frameInfo)
+
+// Save frame downloads the untransformed canvas in the camera's original orientation.
+async function handleCaptureFrame() {
+  const frame = frameInfo.value
+  if (!frame || saving.value) return
+  saving.value = true
+  let url
+  try {
+    const png = await viewport.value.captureFrame()
+    if (!png) throw new Error('No PNG data')
+    const link = document.createElement('a')
+    const index = frame.frame_index == null ? '' : `-${frame.frame_index}`
+    link.download = `hik-frame-${frame.captured_at_unix_ms}${index}.png`
+    url = URL.createObjectURL(png)
+    link.href = url
+    link.click()
+  } catch (error) {
+    console.log('[StreamDisplay] Save frame failed', error)
+  } finally {
+    if (url) setTimeout(() => URL.revokeObjectURL(url), 0)
+    saving.value = false
+  }
+}
 </script>
 
 <template>
@@ -18,8 +43,16 @@ const { controls, view, handleZoom, handleRotate, handlePan, handleResize } = us
       <StreamDisplayMetrics :frame-info="frameInfo" />
     </template>
     <div class="grid h-full min-h-0 min-w-0 grid-rows-[auto_minmax(0,1fr)] gap-2">
-      <StreamDisplayToolbar v-model:hidden="hidden" :zoom="controls" @zoom="handleZoom" @rotate="handleRotate" />
+      <StreamDisplayToolbar
+        v-model:hidden="hidden"
+        :capture-disabled="!frameInfo || saving"
+        :zoom="controls"
+        @capture="handleCaptureFrame"
+        @zoom="handleZoom"
+        @rotate="handleRotate"
+      />
       <StreamDisplayViewport
+        ref="viewport"
         :hidden="hidden"
         :view="view"
         @frame="frameInfo = $event"

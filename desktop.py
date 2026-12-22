@@ -36,6 +36,7 @@ if __name__ == "__main__":
     except (URLError, TimeoutError) as error:
         raise SystemExit("Start Vite in frontend with npm run dev, then retry.") from error
 
+    webview.settings["ALLOW_DOWNLOADS"] = True
     window = webview.create_window("HIK Detect", url, width=1100, height=760, min_size=(480, 400), maximized=True)
     window.events.before_show += bind_fullscreen
     webview.start(gui="edgechromium", icon=str(Path(__file__).with_name("hik_detect.ico")))

@@ -17,7 +17,8 @@ const viewport = useTemplateRef('viewport')
 const hidden = computed(() => props.hidden)
 const isFullscreen = ref(false)
 const fullscreenLabel = computed(() => isFullscreen.value ? 'Exit fullscreen' : 'Fullscreen display')
-const { deviceId, hasFrame, loading, stopping } = useCameraPreview(cameras, hidden, viewport, handlePreviewEvent)
+const { deviceId, hasFrame, loading, stopping, captureFrame } = useCameraPreview(cameras, hidden, viewport, handlePreviewEvent)
+defineExpose({ captureFrame })
 
 // A typical wheel notch in pixels, lines or pages (WheelEvent.deltaMode).
 const WHEEL_UNITS_PER_STEP = [100, 3, 1]
