@@ -1,5 +1,5 @@
 <script setup>
-import { computed, onMounted, onUnmounted, ref, useTemplateRef } from 'vue'
+import { computed, onMounted, onUnmounted, ref, shallowRef, useTemplateRef, watch } from 'vue'
 import { useCameraStore } from '@/stores/cameraStore.js'
 import { useCameraPreview } from '../useCameraPreview.js'
 import fullscreenIcon from '@/assets/icons/material/fullscreen.svg'
@@ -22,11 +22,31 @@ const viewport = useTemplateRef('viewport')
 const hidden = computed(() => props.hidden)
 const isFullscreen = ref(false)
 const fullscreenLabel = computed(() => isFullscreen.value ? 'Exit fullscreen' : 'Fullscreen display')
-const { deviceId, hasFrame, loading, stopping, captureFrame } = useCameraPreview(cameras, hidden, viewport, handlePreviewEvent)
+const { deviceId, hasFrame, loading, stopping, captureFrame, getPixelReadout } = useCameraPreview(cameras, hidden, viewport, handlePreviewEvent)
 defineExpose({ captureFrame })
 
 // Show grid moves the same grid above the image, keeping the margins unchanged.
 const gridLayer = computed(() => props.grid && hasFrame.value ? 'overlay' : 'background')
+
+// Show crosshair follows the pointer. Keep the last valid point over the margins.
+const pointer = shallowRef(null)
+const point = computed(previous => {
+  if (!pointer.value) return null
+  const { left, top } = pointer.value
+  return props.view.pixelAt(left, top) ?? (previous && props.view.pixelAt(previous.left, previous.top))
+})
+const readout = computed(() => point.value && getPixelReadout(point.value.x, point.value.y))
+const cursorOnImage = computed(() => !!point.value && point.value.left === pointer.value.left && point.value.top === pointer.value.top)
+
+function handleCrosshair(event) {
+  if (!props.crosshair || !hasFrame.value || !event.isPrimary) return
+  pointer.value = { left: event.offsetX, top: event.offsetY }
+}
+
+// Hide crosshair and preview loss both clear the last sampled position.
+watch([() => props.crosshair, hasFrame], () => {
+  pointer.value = null
+})
 
 // A typical wheel notch in pixels, lines or pages (WheelEvent.deltaMode).
 const WHEEL_UNITS_PER_STEP = [100, 3, 1]
@@ -139,11 +159,12 @@ async function handleFullscreen() {
     aria-label="Stream viewport"
     :tabindex="hasFrame ? 0 : undefined"
     :can-pan="view.canPan"
+    :custom-cursor="cursorOnImage"
     :transform="view.transform"
     :pixelated="view.pixelated"
     @wheel.self="handleWheel"
-    @pointerdown.self="handlePanStart"
-    @pointermove="handlePanMove"
+    @pointerdown.self="handlePanStart($event); handleCrosshair($event)"
+    @pointermove.self="handlePanMove($event); handleCrosshair($event)"
     @lostpointercapture="handlePanEnd"
     @keydown.self="handleKeydown"
     @fullscreenchange="handleFullscreenChange"
@@ -152,7 +173,7 @@ async function handleFullscreen() {
     <template #[gridLayer]>
       <AppImageOverlay grid :grid-spacing="48" grid-color="var(--hk-viewport-grid)" />
     </template>
-    <AppImageOverlay v-if="hasFrame && crosshair" crosshair />
+    <AppImageOverlay v-if="point && readout" :crosshair="point" :crosshair-label="readout" />
     <AppTooltip v-slot="{ descriptionId }" :text="fullscreenLabel" above class="absolute right-2 bottom-2">
       <AppButton
         variant="ghost"

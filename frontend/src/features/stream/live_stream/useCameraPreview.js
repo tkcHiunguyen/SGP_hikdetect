@@ -1,4 +1,4 @@
-import { computed, onScopeDispose, ref, watch } from 'vue'
+import { computed, onScopeDispose, ref, shallowRef, watch } from 'vue'
 import { openCameraStream } from '../../../services/camera/cameraStreamSocket.js'
 import { useFrameRenderer } from './useFrameRenderer.js'
 
@@ -14,7 +14,8 @@ function canRetry(event, reason) {
 
 // Live View preview and loading dialogs for an existing camera session.
 export function useCameraPreview(cameras, hidden, viewport, emit) {
-  const hasFrame = ref(false)
+  const visibleFrame = shallowRef(null)
+  const hasFrame = computed(() => !!visibleFrame.value)
   const loading = ref(false)
   const streamId = computed(() => cameras.streaming ? cameras.connectedDeviceId : null)
   const deviceId = computed(() => hidden.value ? null : streamId.value)
@@ -23,6 +24,18 @@ export function useCameraPreview(cameras, hidden, viewport, emit) {
   // Save frame only while this preview has a visible image.
   function captureFrame() {
     if (deviceId.value && hasFrame.value && !stopping.value) return renderer.captureFrame()
+  }
+
+  // Crosshair reads the original bytes. Qt lists color channels in BGR order.
+  function getPixelReadout(x, y) {
+    if (!visibleFrame.value) return
+    const { info, pixels } = visibleFrame.value
+    if (x < 0 || y < 0 || x >= info.width || y >= info.height) return
+    const index = y * info.width + x
+    if (info.pixel_format === 'mono8') return `Gray8 ${pixels[index]}`
+    const offset = index * 3
+    const blue = info.pixel_format === 'bgr8' ? 0 : 2
+    return `BGR8 ${pixels[offset + blue]}, ${pixels[offset + 1]}, ${pixels[offset + 2 - blue]}`
   }
 
   // Show image reopens the preview without starting a new acquisition.
@@ -48,9 +61,9 @@ export function useCameraPreview(cameras, hidden, viewport, emit) {
   })
 
   // Publish image visibility and header readings together.
-  function displayFrame(info) {
-    hasFrame.value = !!info
-    emit('frame', info)
+  function displayFrame(frame) {
+    visibleFrame.value = frame
+    emit('frame', frame?.info ?? null)
   }
 
   // Hide image and canvas replacement both close the current preview socket.
@@ -94,12 +107,13 @@ export function useCameraPreview(cameras, hidden, viewport, emit) {
         renderer ??= useFrameRenderer(canvas)
         renderer.draw(info, pixels)
         retries = 0
+        const frame = { info, pixels }
         if (minTimer !== undefined) {
-          pendingFrame = info
+          pendingFrame = frame
           return
         }
         if (loading.value) finishLoading()
-        displayFrame(info)
+        displayFrame(frame)
       }, (event, reason) => {
         stop = undefined
         pendingFrame = null
@@ -115,9 +129,10 @@ export function useCameraPreview(cameras, hidden, viewport, emit) {
       finishLoading()
       clearTimeout(retryTimer)
       stop?.()
+      visibleFrame.value = null
       renderer = undefined
     })
   }, { flush: 'post' })
 
-  return { deviceId, hasFrame, loading, stopping, captureFrame }
+  return { deviceId, hasFrame, loading, stopping, captureFrame, getPixelReadout }
 }

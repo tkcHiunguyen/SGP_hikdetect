@@ -3,7 +3,7 @@ import { useTemplateRef } from 'vue'
 
 defineProps({
   src: String, alt: String, live: Boolean, hasFrame: Boolean,
-  transform: String, pixelated: Boolean, canPan: Boolean,
+  transform: String, pixelated: Boolean, canPan: Boolean, customCursor: Boolean,
 })
 // Live View draws into this canvas. Zoom and pan are applied through the display props.
 const surface = useTemplateRef('surface')
@@ -12,7 +12,11 @@ defineExpose({ surface })
 
 <template>
   <div
-    :class="{ 'cursor-grab touch-pinch-zoom select-none active:cursor-grabbing': canPan }"
+    :class="{
+      'touch-pinch-zoom select-none': canPan,
+      'cursor-grab active:cursor-grabbing': canPan && !customCursor,
+      'cursor-none': customCursor,
+    }"
     class="relative grid min-h-0 min-w-0 place-items-center overflow-hidden
            rounded-[var(--hk-radius)] border border-solid border-[var(--hk-hairline)]
            bg-[var(--hk-viewport-bg)] [&:fullscreen]:rounded-none [&:fullscreen]:border-0"

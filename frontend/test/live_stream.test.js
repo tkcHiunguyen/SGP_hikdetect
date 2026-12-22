@@ -120,6 +120,48 @@ test('rotation fits the oriented frame and keeps zoom and pan in screen coordina
   assert.equal(view.value.transform, '')
 })
 
+test('crosshair maps visible pixels through margins, rotation, zoom, pan and display scaling', t => {
+  const scope = effectScope()
+  t.after(() => scope.stop())
+  const frame = shallowRef({ device_id: 'cam', stream_epoch: 1, width: 8, height: 4 })
+  const { view, handleResize, handleRotate, handleZoom, handlePan } = scope.run(() => useViewportZoom(frame))
+  handleResize(8, 8)
+  const sample = (left, top) => {
+    const point = view.value.pixelAt(left, top)
+    return point && [point.x, point.y]
+  }
+  assert.equal(sample(0, 1), null)
+  assert.equal(sample(7, 6), null)
+  for (const [left, top] of [[1, 4], [3, 1], [6, 3], [4, 6]]) {
+    assert.deepEqual(sample(left, top), [1, 2])
+    handleRotate(1)
+  }
+  handleResize(4, 2, 2)
+  handleZoom('actual')
+  assert.deepEqual(sample(3, 1), [6, 2])
+  handleZoom('in')
+  handlePan(0.5, 0.25)
+  assert.deepEqual(sample(3, 1), [4, 1])
+  frame.value = null
+  assert.equal(sample(0, 0), null)
+})
+
+test('crosshair keeps a source pixel stable at a zoom boundary', t => {
+  const scope = effectScope()
+  t.after(() => scope.stop())
+  const frame = shallowRef({ device_id: 'cam', stream_epoch: 1, width: 1920, height: 1080 })
+  const { view, handleResize, handleZoom } = scope.run(() => useViewportZoom(frame))
+  handleResize(1100, 720)
+  const sample = (left, top) => {
+    const { x, y } = view.value.pixelAt(left, top)
+    return [x, y]
+  }
+  assert.deepEqual(sample(550, 360), [960, 540])
+  handleZoom('in')
+  assert.deepEqual(sample(550, 360), [960, 540])
+  assert.deepEqual(sample(549.999, 359.999), [959, 539])
+})
+
 test('live header renders zero gain, bandwidth precision and missing readings', async t => {
   const server = await createServer({
     configFile: false,
@@ -213,7 +255,7 @@ test('preview retries remote closure with backoff and cancels retries when hidde
     delete globalThis.cancelAnimationFrame
   })
   const emit = t.mock.fn()
-  const { hasFrame, loading, captureFrame } = scope.run(() => useCameraPreview(cameras, hidden, viewport, emit))
+  const { hasFrame, loading, captureFrame, getPixelReadout } = scope.run(() => useCameraPreview(cameras, hidden, viewport, emit))
   const renderFrame = t.mock.fn()
   const canvas = {
     width: 2, height: 1,
@@ -228,9 +270,9 @@ test('preview retries remote closure with backoff and cancels retries when hidde
     type: 'frame', device_id: 'cam', stream_epoch: 123, captured_at_unix_ms: 1700000000000,
     width: 2, height: 1, pixel_format: 'mono8',
   }
-  function draw(socket) {
-    socket.onmessage({ data: JSON.stringify(frame) })
-    socket.onmessage({ data: new Uint8Array([1, 2]).buffer })
+  function draw(socket, format = 'mono8', pixels = [1, 2]) {
+    socket.onmessage({ data: JSON.stringify({ ...frame, pixel_format: format }) })
+    socket.onmessage({ data: new Uint8Array(pixels).buffer })
   }
   function disconnect(socket, code = 1006) {
     socket.onclose({ wasClean: code === 1000, code })
@@ -240,6 +282,7 @@ test('preview retries remote closure with backoff and cancels retries when hidde
   assert.equal(loading.value, true)
   draw(sockets[0])
   assert.equal(captureFrame(), undefined)
+  assert.equal(getPixelReadout(0, 0), undefined)
   assert.equal(canvas.toBlob.mock.callCount(), 0)
   t.mock.timers.tick(999)
   frame.frame_index = 165
@@ -252,7 +295,14 @@ test('preview retries remote closure with backoff and cancels retries when hidde
   assert.deepEqual(emit.mock.calls.at(-1).arguments, ['frame', frame])
   assert.equal((await captureFrame()).type, 'image/png')
   assert.equal(renderFrame.mock.callCount(), 2)
+  assert.equal(getPixelReadout(1, 0), 'Gray8 2')
+  assert.equal(getPixelReadout(2, 0), undefined)
+  draw(sockets[0], 'bgr8', [0, 0, 0, 12, 34, 56])
+  assert.equal(getPixelReadout(1, 0), 'BGR8 12, 34, 56')
+  draw(sockets[0], 'rgb8', [0, 0, 0, 121, 0, 255])
+  assert.equal(getPixelReadout(1, 0), 'BGR8 255, 0, 121')
   disconnect(sockets[0])
+  assert.equal(getPixelReadout(1, 0), undefined)
   assert.equal(captureFrame(), undefined)
   assert.equal(canvas.toBlob.mock.callCount(), 1)
   t.mock.timers.tick(249)

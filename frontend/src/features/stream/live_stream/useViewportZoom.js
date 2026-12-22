@@ -3,6 +3,7 @@ import { computed, ref, shallowRef, watch } from 'vue'
 const ZOOM_STEP = 1.25
 const MAX_ZOOM = 8
 const MIN_FIT_FRACTION = 0.6
+const PIXEL_EPSILON = 1e-9
 
 // Correct floating-point drift at half percentages in the zoom label only.
 function formatZoom(ratio) {
@@ -48,12 +49,35 @@ export function useViewportZoom(frameInfo) {
   const view = computed(() => {
     const rotate = turns.value ? ` rotate(${turns.value * 90}deg)` : ''
     return {
+      pixelAt,
       canPan: ready.value && ratio.value > fit.value,
       pixelated: ready.value && zoom.value >= 1,
       transform: ready.value && (zoom.value !== null || turns.value)
         ? `translate(${x.value}px, ${y.value}px) scale(${ratio.value / fitRatio(image.value)})${rotate}` : '',
     }
   })
+
+  // Crosshair maps viewport CSS pixels back to the unrotated camera frame.
+  function pixelAt(left, top) {
+    const { width, height, dpr } = box.value
+    if (!ready.value || left < 0 || top < 0 || left >= width || top >= height) return null
+    const scale = ratio.value / dpr
+    const paddingX = (width - oriented.value.width * scale) / 2
+    const paddingY = (height - oriented.value.height * scale) / 2
+    const col = Math.floor((left - paddingX - x.value) / scale + PIXEL_EPSILON)
+    const row = Math.floor((top - paddingY - y.value) / scale + PIXEL_EPSILON)
+    if (col < 0 || row < 0 || col >= oriented.value.width || row >= oriented.value.height) return null
+
+    const point = { left, top, insetX: Math.max(0, paddingX), insetY: Math.max(0, paddingY) }
+    const lastX = image.value.width - 1
+    const lastY = image.value.height - 1
+    switch (turns.value) {
+      case 1: return { ...point, x: row, y: lastY - col }
+      case 2: return { ...point, x: lastX - col, y: lastY - row }
+      case 3: return { ...point, x: lastX - row, y: col }
+      default: return { ...point, x: col, y: row }
+    }
+  }
 
   // Fit window restores automatic sizing and centers the image.
   function reset() {
