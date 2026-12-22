@@ -4,7 +4,7 @@
 "AppDialog","Đã duyệt","src/components/ui/AppDialog.vue","src/features/stream/device_management/components/DeviceList.vue | src/features/stream/live_stream/components/StreamDisplayViewport.vue","Thông báo chờ quét trong Device List, dialog khi kết nối hoặc ngắt kết nối camera và khi tải hoặc dừng stream."
 "AppDivider","Chưa duyệt riêng","src/components/ui/AppDivider.vue","",
 "AppIcon","Đã duyệt","src/components/ui/AppIcon.vue","src/components/ui/AppDialog.vue | src/components/ui/AppPanel.vue | src/components/ui/AppSidebar.vue | src/features/stream/device_management/components/DeviceList.vue | src/features/stream/live_stream/components/StreamDisplayToolbar.vue | src/features/stream/live_stream/components/StreamDisplayViewport.vue","hover-motion cho icon toolbar, sidebar, Refresh và trạng thái. flip-x lật cả hướng trượt. Link dùng SVG Phosphor Bold với link-motion."
-"AppImageOverlay","Chưa duyệt riêng","src/components/ui/AppImageOverlay.vue","src/features/stream/live_stream/components/StreamDisplayViewport.vue","Lưới nền của Stream viewport."
+"AppImageOverlay","Đã duyệt","src/components/ui/AppImageOverlay.vue","src/features/stream/live_stream/components/StreamDisplayViewport.vue","Lưới nền của Stream viewport."
 "AppKeyValueList","Đã duyệt","src/components/ui/AppKeyValueList.vue","src/features/stream/device_management/components/DeviceInformation.vue","Chọn dòng thông tin trong Device Information. Lựa chọn này chỉ lưu trong component."
 "AppNumberInput","Chưa duyệt riêng","src/components/ui/AppNumberInput.vue","",
 "AppPanel","Đã duyệt","src/components/ui/AppPanel.vue","src/features/stream/camera_settings/StreamControl.vue | src/features/stream/device_management/components/DeviceInformation.vue | src/features/stream/device_management/components/DeviceList.vue | src/features/stream/live_stream/StreamDisplay.vue","Khối Qt trong Sources, Control và Live View, gồm tiêu đề, viền xanh và phân cấp cỡ chữ."
@@ -13,10 +13,10 @@
 "AppSelectableList","Đã duyệt","src/components/ui/AppSelectableList.vue","src/features/stream/device_management/components/DeviceList.vue","Device List dùng modelValue cho dòng đang chọn và activeKey cho camera đang kết nối."
 "AppSidebar","Đã duyệt","src/components/ui/AppSidebar.vue","src/features/stream/camera_settings/StreamControl.vue | src/features/stream/device_management/StreamSources.vue","Sources và Control trên Stream, có thu/mở và kéo đổi độ rộng."
 "AppSlider","Chưa duyệt riêng","src/components/ui/AppSlider.vue","",
-"AppSpinner","Chưa duyệt riêng","src/components/ui/AppSpinner.vue","src/components/ui/AppButton.vue | src/components/ui/AppDialog.vue","AppButton dùng màu kế thừa. AppDialog dùng large và color khi kết nối hoặc ngắt kết nối."
+"AppSpinner","Đã duyệt","src/components/ui/AppSpinner.vue","src/components/ui/AppButton.vue | src/components/ui/AppDialog.vue","AppButton dùng màu kế thừa. AppDialog dùng large và color khi kết nối hoặc ngắt kết nối."
 "AppSplitter","Chưa duyệt riêng","src/components/ui/AppSplitter.vue","",
 "AppStatusBadge","Đã duyệt","src/components/ui/AppStatusBadge.vue","src/features/stream/device_management/components/DeviceCard.vue","Chấm xanh khi phát hiện camera, trắng khi đã kết nối."
 "AppToggle","Đã duyệt","src/components/ui/AppToggle.vue","","On, Off, Disabled và hover."
-"AppToolbar","Chưa duyệt riêng","src/components/ui/AppToolbar.vue","src/features/stream/live_stream/components/StreamDisplayToolbar.vue",
-"AppTooltip","Chưa duyệt riêng","src/components/ui/AppTooltip.vue","src/features/stream/live_stream/components/StreamDisplayToolbar.vue | src/features/stream/live_stream/components/StreamDisplayViewport.vue","Nhãn khi rê chuột hoặc dùng phím Tab trên thanh công cụ và nút toàn màn hình của Live View."
+"AppToolbar","Đã duyệt","src/components/ui/AppToolbar.vue","src/features/stream/live_stream/components/StreamDisplayToolbar.vue",
+"AppTooltip","Đã duyệt","src/components/ui/AppTooltip.vue","src/features/stream/live_stream/components/StreamDisplayToolbar.vue | src/features/stream/live_stream/components/StreamDisplayViewport.vue","Nhãn khi rê chuột hoặc dùng phím Tab trên thanh công cụ và nút toàn màn hình của Live View."
 "AppViewport","Đã duyệt","src/components/ui/AppViewport.vue","src/features/stream/live_stream/components/StreamDisplayViewport.vue",

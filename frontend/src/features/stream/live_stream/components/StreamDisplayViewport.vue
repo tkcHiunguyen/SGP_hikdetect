@@ -140,7 +140,9 @@ async function handleFullscreen() {
     @fullscreenchange="handleFullscreenChange"
     @keydown.esc="isFullscreen && handleFullscreen()"
   >
-    <AppImageOverlay v-if="!hasFrame" grid :grid-spacing="48" grid-color="var(--hk-viewport-grid)" />
+    <template #background>
+      <AppImageOverlay grid :grid-spacing="48" grid-color="var(--hk-viewport-grid)" />
+    </template>
     <AppTooltip v-slot="{ descriptionId }" :text="fullscreenLabel" above class="absolute right-2 bottom-2">
       <AppButton
         variant="ghost"

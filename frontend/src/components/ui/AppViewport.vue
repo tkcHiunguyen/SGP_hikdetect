@@ -22,6 +22,7 @@ defineExpose({ surface })
       <slot name="overlay" />
     </div>
     <template v-else>
+      <slot name="background" />
       <canvas
         v-if="live"
         v-show="hasFrame"
