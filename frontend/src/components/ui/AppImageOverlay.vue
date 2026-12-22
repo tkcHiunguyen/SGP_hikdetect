@@ -38,6 +38,7 @@ defineProps({
 .image-crosshair::before, .image-crosshair::after {
   position: absolute;
   background: var(--hk-white);
+  box-shadow: 0 0 0 1px color-mix(in srgb, var(--hk-black) 45%, transparent);
   content: '';
 }
 .image-crosshair::before { inset: 50% 0 auto; height: 1px; }

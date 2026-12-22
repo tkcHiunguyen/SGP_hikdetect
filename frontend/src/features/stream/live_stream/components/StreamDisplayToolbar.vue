@@ -30,6 +30,8 @@ const props = defineProps({ captureDisabled: Boolean, zoom: { type: Object, requ
 const emit = defineEmits(['capture', 'zoom', 'rotate'])
 const cameras = useCameraStore()
 const hidden = defineModel('hidden', { type: Boolean, default: false })
+const crosshair = defineModel('crosshair', { type: Boolean, default: false })
+const grid = defineModel('grid', { type: Boolean, default: false })
 const viewDisabled = computed(() => props.zoom.disabled)
 
 // Zoom toolbar actions. useViewportZoom handles both button and viewport commands.
@@ -95,8 +97,15 @@ const toolGroups = reactive([
   {
     label: 'Overlays and analysis',
     tools: [
-      { label: 'Show crosshair', icon: crossHelperLine, motion: 'focus' },
-      { label: 'Show grid', icon: gridNormal, motion: 'grid' },
+      // Show crosshair and Show grid toggle independent viewport guides.
+      {
+        active: crosshair, label: 'Show crosshair', icon: crossHelperLine, motion: 'focus', disabled: viewDisabled,
+        alternate: { label: 'Hide crosshair', icon: crossHelperLine, motion: 'focus' },
+      },
+      {
+        active: grid, label: 'Show grid', icon: gridNormal, motion: 'grid', disabled: viewDisabled,
+        alternate: { label: 'Hide grid', icon: gridNormal, motion: 'grid' },
+      },
       { label: 'Show histogram', icon: histogram, motion: 'trace' },
       { label: 'Show sharpness', icon: sharpness, motion: 'sharpen' },
     ],

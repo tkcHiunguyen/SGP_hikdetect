@@ -32,6 +32,7 @@ defineExpose({ surface })
         :style="{ transform, imageRendering: pixelated ? 'pixelated' : undefined }"
         class="pointer-events-none absolute inset-0 size-full object-contain"
       />
+      <slot name="overlay" />
       <slot />
     </template>
   </div>

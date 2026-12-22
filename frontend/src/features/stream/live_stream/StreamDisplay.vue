@@ -7,6 +7,8 @@ import StreamDisplayViewport from './components/StreamDisplayViewport.vue'
 import { useViewportZoom } from './useViewportZoom.js'
 
 const hidden = ref(false)
+const crosshair = ref(false)
+const grid = ref(false)
 const frameInfo = shallowRef(null)
 const viewport = useTemplateRef('viewport')
 const saving = ref(false)
@@ -45,6 +47,8 @@ async function handleCaptureFrame() {
     <div class="grid h-full min-h-0 min-w-0 grid-rows-[auto_minmax(0,1fr)] gap-2">
       <StreamDisplayToolbar
         v-model:hidden="hidden"
+        v-model:crosshair="crosshair"
+        v-model:grid="grid"
         :capture-disabled="!frameInfo || saving"
         :zoom="controls"
         @capture="handleCaptureFrame"
@@ -53,6 +57,8 @@ async function handleCaptureFrame() {
       />
       <StreamDisplayViewport
         ref="viewport"
+        :crosshair="crosshair"
+        :grid="grid"
         :hidden="hidden"
         :view="view"
         @frame="frameInfo = $event"

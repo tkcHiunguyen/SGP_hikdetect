@@ -10,7 +10,12 @@ import AppImageOverlay from '@/components/ui/AppImageOverlay.vue'
 import AppTooltip from '@/components/ui/AppTooltip.vue'
 import AppViewport from '@/components/ui/AppViewport.vue'
 
-const props = defineProps({ hidden: Boolean, view: { type: Object, required: true } })
+const props = defineProps({
+  crosshair: Boolean,
+  grid: Boolean,
+  hidden: Boolean,
+  view: { type: Object, required: true },
+})
 const emit = defineEmits(['frame', 'resize', 'zoom', 'pan'])
 const cameras = useCameraStore()
 const viewport = useTemplateRef('viewport')
@@ -19,6 +24,9 @@ const isFullscreen = ref(false)
 const fullscreenLabel = computed(() => isFullscreen.value ? 'Exit fullscreen' : 'Fullscreen display')
 const { deviceId, hasFrame, loading, stopping, captureFrame } = useCameraPreview(cameras, hidden, viewport, handlePreviewEvent)
 defineExpose({ captureFrame })
+
+// Show grid moves the same grid above the image, keeping the margins unchanged.
+const gridLayer = computed(() => props.grid && hasFrame.value ? 'overlay' : 'background')
 
 // A typical wheel notch in pixels, lines or pages (WheelEvent.deltaMode).
 const WHEEL_UNITS_PER_STEP = [100, 3, 1]
@@ -141,9 +149,10 @@ async function handleFullscreen() {
     @fullscreenchange="handleFullscreenChange"
     @keydown.esc="isFullscreen && handleFullscreen()"
   >
-    <template #background>
+    <template #[gridLayer]>
       <AppImageOverlay grid :grid-spacing="48" grid-color="var(--hk-viewport-grid)" />
     </template>
+    <AppImageOverlay v-if="hasFrame && crosshair" crosshair />
     <AppTooltip v-slot="{ descriptionId }" :text="fullscreenLabel" above class="absolute right-2 bottom-2">
       <AppButton
         variant="ghost"
