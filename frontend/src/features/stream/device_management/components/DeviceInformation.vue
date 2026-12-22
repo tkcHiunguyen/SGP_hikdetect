@@ -5,6 +5,7 @@ import AppPanel from '@/components/ui/AppPanel.vue'
 import { useCameraStore } from '@/stores/cameraStore.js'
 
 const cameras = useCameraStore()
+// Device Information follows the selected row, which can differ from the connected camera.
 const DEVICE_FIELDS = {
   device_user: 'Device user',
   mac_address: 'MAC Address',

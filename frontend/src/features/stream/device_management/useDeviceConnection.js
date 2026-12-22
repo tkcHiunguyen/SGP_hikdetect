@@ -10,6 +10,7 @@ export function useDeviceConnection(cameras) {
     connectionNotice.value = ''
   })
 
+  // Link button label for the current camera and any pending request.
   function connectionLabel(device) {
     const name = `${device.model} ${device.ip || device.serial}`
     if (device.selectionKey && device.device_id === cameras.connectingDeviceId) return `Connecting to ${name}`
@@ -18,6 +19,7 @@ export function useDeviceConnection(cameras) {
     return `Connect ${name}`
   }
 
+  // Connect or Disconnect the clicked camera and keep its progress dialog visible for the minimum duration.
   async function handleConnection(device) {
     if (connectionNotice.value || cameras.connectionBusy) return
     const disconnect = device.device_id === cameras.connectedDeviceId

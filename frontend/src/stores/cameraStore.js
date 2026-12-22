@@ -33,6 +33,7 @@ export const useCameraStore = defineStore('camera', () => {
     return connectedDeviceId.value ? 'connected' : 'disconnected'
   })
 
+  // Keep the connected card available for Disconnect when it disappears from a scan.
   const displayDevices = computed(() => {
     const snapshot = connectedDeviceSnapshot.value
     if (!snapshot || devices.value.some(device => device.selectionKey !== null && device.selectionKey === snapshot.selectionKey)) return devices.value
@@ -41,10 +42,12 @@ export const useCameraStore = defineStore('camera', () => {
   const selectedDevice = computed(() => displayDevices.value[selectedDeviceIndex.value] ?? null)
   const hasScanned = computed(() => lastUpdatedAtUnixMs.value !== null)
 
+  // Device List selection controls the Device Information panel.
   function selectDevice(index) {
     if (Number.isInteger(index) && index >= -1 && index < displayDevices.value.length) selectedDeviceIndex.value = index
   }
 
+  // Retain the last known card for the active camera until it disconnects.
   function updateConnectedSnapshot() {
     const id = connectedDeviceId.value
     const previous = connectedDeviceSnapshot.value
@@ -53,6 +56,7 @@ export const useCameraStore = defineStore('camera', () => {
         ?? (previous?.device_id === id ? previous : null)
   }
 
+  // Reconcile Refresh and Socket.IO results by unique camera identity.
   function applyDevices(results, source) {
     const selectedKey = selectedDevice.value?.selectionKey
     const rows = results.map((device, rowIndex) => ({
@@ -69,6 +73,7 @@ export const useCameraStore = defineStore('camera', () => {
     lastUpdatedAtUnixMs.value = Date.now()
   }
 
+  // Connection and acquisition updates invalidate older HTTP responses.
   function applyConnectionStatus(status) {
     if (selectedDevice.value?.connectionOnly && selectedDevice.value.device_id !== status.device_id) selectDevice(-1)
     connectionRevision.value += 1
@@ -81,6 +86,7 @@ export const useCameraStore = defineStore('camera', () => {
     applyConnectionStatus({ connected: false, streaming: false, device_id: null })
   }
 
+  // Refresh device list. Enforce one scan at a time and the retry interval.
   async function requestDeviceScan() {
     if (scanning.value) return
     const nowMs = performance.now()
@@ -99,6 +105,7 @@ export const useCameraStore = defineStore('camera', () => {
     }
   }
 
+  // Connect the camera chosen with the Link button only when its ID is unambiguous.
   async function requestDeviceConnection(device) {
     if (connectionBusy.value || !isDeviceId(device?.device_id) || device.selectionKey === null || device.connectionOnly
       || devices.value.some(row => row.device_id === device.device_id && row.selectionKey === null)) return
@@ -123,6 +130,7 @@ export const useCameraStore = defineStore('camera', () => {
     }
   }
 
+  // Start acquisition and Stop acquisition target the connected camera.
   async function requestStreamToggle() {
     const deviceId = connectedDeviceId.value
     if (!deviceId || connectionBusy.value) return
@@ -139,6 +147,7 @@ export const useCameraStore = defineStore('camera', () => {
     }
   }
 
+  // Disconnect is available only on the currently connected card.
   async function requestDeviceDisconnection(device) {
     if (connectionBusy.value || !isDeviceId(device?.device_id) || device.selectionKey === null
       || device.device_id !== connectedDeviceId.value) return

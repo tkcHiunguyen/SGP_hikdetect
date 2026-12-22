@@ -1,5 +1,6 @@
 import { isDeviceId } from './cameraApi.js'
 
+// Validate frame metadata before accepting its binary payload.
 function isFrame(info, deviceId) {
   return info?.type === 'frame' && info.device_id === deviceId
     && Number.isSafeInteger(info.stream_epoch) && info.stream_epoch > 0
@@ -10,6 +11,7 @@ function isFrame(info, deviceId) {
     && ['mono8', 'rgb8', 'bgr8'].includes(info.pixel_format)
 }
 
+// The Live View WebSocket requests frames from an existing acquisition.
 export function openCameraStream(deviceId, draw, onClose) {
   if (!isDeviceId(deviceId)) throw new SyntaxError('Invalid camera ID')
   const url = new URL('/ws/camera/stream', location.href)
@@ -22,11 +24,13 @@ export function openCameraStream(deviceId, draw, onClose) {
   let animationId
   let failureReason = null
 
+  // Start the frame request cycle on open and resume it after each draw or waiting reply.
   function requestNext() {
     if (socket.readyState === WebSocket.OPEN) socket.send('next')
   }
 
   socket.onopen = requestNext
+  // Match each frame header with its pixels before drawing it.
   socket.onmessage = ({ data }) => {
     try {
       if (typeof data === 'string' && !info) {

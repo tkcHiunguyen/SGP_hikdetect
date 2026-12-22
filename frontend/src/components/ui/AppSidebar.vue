@@ -12,6 +12,7 @@ const props = defineProps({
   resizable: Boolean,
 })
 const width = defineModel('width', { type: [Number, String] })
+// Collapse and Expand preserve the width chosen for each sidebar.
 const collapsed = defineModel('collapsed', { type: Boolean, default: false })
 const sidebar = ref(null)
 const sidebarId = useId()
@@ -47,10 +48,12 @@ onMounted(() => {
 })
 onUnmounted(() => window.removeEventListener('resize', handleViewportResize))
 
+// Window resize updates the maximum sidebar width.
 function handleViewportResize() {
   viewportWidth.value = document.documentElement.clientWidth
 }
 
+// Drag the sidebar edge. Left and right panels resize in opposite directions.
 function handleResizeStart(event) {
   if (!canResize.value || drag.value || event.button !== 0) return
   event.preventDefault()
@@ -68,6 +71,7 @@ function handleResizeEnd(event) {
   if (event.pointerId === drag.value?.id) drag.value = null
 }
 
+// Keyboard resize with arrows, Home and End.
 function handleResizeKeydown(event) {
   if (!canResize.value) return
   const step = 8 * resizeDirection.value

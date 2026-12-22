@@ -4,6 +4,7 @@ import AppButton from './AppButton.vue'
 
 defineProps({ label: { type: String, required: true } })
 const id = useId()
+// Apply these attributes to a custom trigger to keep native popover toggling.
 const triggerProps = { popovertarget: id, 'aria-controls': id }
 </script>
 

@@ -19,8 +19,11 @@ import DeviceCard from './DeviceCard.vue'
 
 const cameras = useCameraStore()
 const { displayDevices, selectedDeviceIndex, scanning, hasScanned, connectionBusy, connectedDeviceId } = storeToRefs(cameras)
+// Refresh device list and the retry countdown.
 const { handleRefresh, retrySeconds, retryId, handleDismissRetry } = useDeviceScan(cameras)
+// Link button and its Connect or Disconnect dialog.
 const { handleConnection, connectionLabel, connectionNotice } = useDeviceConnection(cameras)
+// Row IDs drive selection. Stable keys identify the connected camera across scans.
 const listItems = computed(() => displayDevices.value.map(device => ({
   id: device.rowIndex, key: device.selectionKey, device,
 })))

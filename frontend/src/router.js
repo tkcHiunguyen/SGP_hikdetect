@@ -4,6 +4,7 @@ import DetectPage from './pages/DetectPage.vue'
 import ReportPage from './pages/ReportPage.vue'
 import SettingsPage from './pages/SettingsPage.vue'
 
+// AppHeader uses this list for navigation button labels, order and destinations.
 export const PAGE_ROUTES = [
   { path: '/stream', name: 'stream', component: StreamPage, meta: { label: 'STREAM' } },
   { path: '/detect', name: 'detect', component: DetectPage, meta: { label: 'DETECT' } },

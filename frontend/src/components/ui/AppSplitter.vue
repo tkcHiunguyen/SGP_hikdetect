@@ -17,6 +17,7 @@ const clamp = value => Math.min(max.value, Math.max(min.value, value))
 const size = computed(() => clamp(Number.isFinite(model.value) ? model.value : 50))
 let drag
 
+// Drag the divider along the split axis. Panel sizes are percentages of usable space.
 function coordinate(event) {
   return vertical.value ? event.clientY : event.clientX
 }
@@ -41,6 +42,7 @@ function handleDragEnd(event) {
   if (event.pointerId === drag?.id) drag = undefined
 }
 
+// Keyboard resize. Shift increases the arrow step from one to ten percentage points.
 function handleKeydown(event) {
   if (min.value === max.value) return
   let next

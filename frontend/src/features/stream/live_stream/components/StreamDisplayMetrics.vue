@@ -3,6 +3,7 @@ import { computed } from 'vue'
 
 const props = defineProps({ frameInfo: Object })
 
+// Live View header readings. Keep zero values visible when other metrics are missing.
 function displayMetric(value) {
   return Number.isFinite(value) ? Number(value.toFixed(2)) : '--'
 }

@@ -12,6 +12,7 @@ const CONNECT_FIELDS = [
   'mac_address', 'subnet_mask', 'gateway', 'manufacturer', 'version', 'occupy_user',
 ]
 
+// Shared device validation for HTTP scans and Socket.IO updates.
 function isCamera(device) {
   return typeof device?.model === 'string' && typeof device.serial === 'string'
     && typeof device.transport === 'string' && (device.ip === null || typeof device.ip === 'string')
@@ -26,6 +27,7 @@ export function isCameraList(results) {
     isCamera(device) && (device.device_id == null || isDeviceId(device.device_id)))
 }
 
+// Refresh device list. Translate scan failures into messages for the camera store.
 export async function scanDevices() {
   const signal = AbortSignal.timeout(REQUEST_TIMEOUT_SECONDS * 1000)
   try {
@@ -43,6 +45,7 @@ export async function scanDevices() {
   }
 }
 
+// Connect device. Send only camera fields from the selected card.
 export async function connectDevice(device) {
   if (!isCamera(device) || !isDeviceId(device.device_id)
     || !CONNECT_FIELDS.every(field => device[field] === null || typeof device[field] === 'string')) {
@@ -58,6 +61,7 @@ export async function connectDevice(device) {
   return result
 }
 
+// Disconnect device. Require both the camera connection and acquisition to be closed.
 export async function disconnectDevice(deviceId) {
   if (!isDeviceId(deviceId)) throw new SyntaxError('Invalid camera ID')
   const result = await postJson('/api/camera/disconnect-device', { device_id: deviceId },
@@ -68,6 +72,7 @@ export async function disconnectDevice(deviceId) {
   return result
 }
 
+// Start acquisition and Stop acquisition must preserve the connected device ID.
 export async function setCameraStreaming(deviceId, enabled) {
   if (!isDeviceId(deviceId) || typeof enabled !== 'boolean') throw new SyntaxError('Invalid stream request')
   const action = enabled ? 'start-stream' : 'stop-stream'

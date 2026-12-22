@@ -18,6 +18,7 @@ void main() {
   color = vec4(layoutId == 0 ? p.rrr : layoutId == 2 ? p.bgr : p, 1.0);
 }`
 
+// WebGL2 preview. Reuse the texture while the frame size and pixel format are stable.
 function createTextureRenderer(gl) {
   const program = gl.createProgram()
   for (const [type, source] of [[gl.VERTEX_SHADER, VERTEX_SOURCE], [gl.FRAGMENT_SHADER, FRAGMENT_SOURCE]]) {
@@ -54,6 +55,7 @@ function createTextureRenderer(gl) {
   }
 }
 
+// Canvas 2D fallback. Expand camera pixels into a reusable RGBA buffer.
 function createCanvasRenderer(context) {
   let image
   return ({ width, height, pixel_format: format }, pixels, resized) => {
@@ -71,6 +73,7 @@ function createCanvasRenderer(context) {
   }
 }
 
+// Allocate the canvas at camera resolution. Viewport zoom only changes its display size.
 export function useFrameRenderer(canvas) {
   const gl = canvas.getContext('webgl2', { alpha: false, antialias: false })
   const render = gl ? createTextureRenderer(gl) : createCanvasRenderer(canvas.getContext('2d', { alpha: false }))

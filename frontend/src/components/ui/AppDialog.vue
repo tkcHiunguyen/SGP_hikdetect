@@ -22,6 +22,7 @@ watchPostEffect(() => {
   else element.close()
 })
 
+// Close button and Escape. Ignore a delayed close event if the dialog has reopened.
 function handleClose(event) {
   if (!event.currentTarget.open) open.value = false
 }

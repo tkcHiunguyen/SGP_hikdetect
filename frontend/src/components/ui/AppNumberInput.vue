@@ -15,6 +15,7 @@ const props = defineProps({
 
 const input = useTemplateRef('input')
 
+// Manual entry. Restore the last accepted value on invalid input.
 function handleChange(field) {
   if (Number.isFinite(field.valueAsNumber) && field.validity.valid) {
     value.value = field.valueAsNumber
@@ -23,6 +24,7 @@ function handleChange(field) {
   }
 }
 
+// Decrease and Increase buttons use the input's native step and limits.
 function handleStep(direction) {
   const field = input.value
   field.value = value.value

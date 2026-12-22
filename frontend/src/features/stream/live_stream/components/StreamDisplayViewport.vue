@@ -1,5 +1,5 @@
 <script setup>
-import { computed, ref, useTemplateRef } from 'vue'
+import { computed, onMounted, onUnmounted, ref, useTemplateRef } from 'vue'
 import { useCameraStore } from '@/stores/cameraStore.js'
 import { useCameraPreview } from '../useCameraPreview.js'
 import fullscreenIcon from '@/assets/icons/material/fullscreen.svg'
@@ -10,15 +10,101 @@ import AppImageOverlay from '@/components/ui/AppImageOverlay.vue'
 import AppTooltip from '@/components/ui/AppTooltip.vue'
 import AppViewport from '@/components/ui/AppViewport.vue'
 
-const props = defineProps({ hidden: Boolean })
-const emit = defineEmits(['frame'])
+const props = defineProps({ hidden: Boolean, view: { type: Object, required: true } })
+const emit = defineEmits(['frame', 'resize', 'zoom', 'pan'])
 const cameras = useCameraStore()
 const viewport = useTemplateRef('viewport')
 const hidden = computed(() => props.hidden)
 const isFullscreen = ref(false)
 const fullscreenLabel = computed(() => isFullscreen.value ? 'Exit fullscreen' : 'Fullscreen display')
-const { deviceId, hasFrame, loading, stopping } = useCameraPreview(cameras, hidden, viewport, emit)
+const { deviceId, hasFrame, loading, stopping } = useCameraPreview(cameras, hidden, viewport, handlePreviewEvent)
 
+// A typical wheel notch in pixels, lines or pages (WheelEvent.deltaMode).
+const WHEEL_UNITS_PER_STEP = [100, 3, 1]
+const WHEEL_RESET_MS = 200
+let wheelDelta = 0
+let wheelMode
+let lastWheelTime = 0
+let observer
+let drag
+let dpr
+let resolution
+
+// Check display scale on incoming frames in case the browser skipped a resize event.
+function handlePreviewEvent(event, frame) {
+  if (frame && dpr !== window.devicePixelRatio) handleResize()
+  emit(event, frame)
+}
+
+// Track window, sidebar and fullscreen resizing, including moves between monitors.
+function handleResize() {
+  if (dpr !== window.devicePixelRatio) {
+    dpr = window.devicePixelRatio
+    resolution?.removeEventListener('change', handleResize)
+    resolution = window.matchMedia(`(resolution: ${dpr}dppx)`)
+    resolution.addEventListener('change', handleResize)
+  }
+  const element = viewport.value.$el
+  emit('resize', element.clientWidth, element.clientHeight, dpr)
+}
+
+onMounted(() => {
+  observer = new ResizeObserver(handleResize)
+  observer.observe(viewport.value.$el)
+})
+onUnmounted(() => {
+  observer.disconnect()
+  resolution?.removeEventListener('change', handleResize)
+})
+
+// Mouse wheel and touchpad zoom. Accumulate small deltas around the pointer.
+function handleWheel(event) {
+  const { deltaMode, deltaY, timeStamp } = event
+  if (!hasFrame.value || !deltaY || event.ctrlKey || event.metaKey) return
+  event.preventDefault()
+  if (wheelMode !== deltaMode || timeStamp - lastWheelTime > WHEEL_RESET_MS || wheelDelta * deltaY < 0) wheelDelta = 0
+  wheelMode = deltaMode
+  lastWheelTime = timeStamp
+  wheelDelta += deltaY
+  const unit = WHEEL_UNITS_PER_STEP[deltaMode]
+  const steps = Math.trunc(wheelDelta / unit)
+  if (!steps) return
+  wheelDelta %= unit
+  const rect = event.currentTarget.getBoundingClientRect()
+  emit('zoom', steps < 0 ? 'in' : 'out',
+    event.clientX - rect.left - rect.width / 2, event.clientY - rect.top - rect.height / 2, Math.abs(steps))
+}
+
+// Drag to pan. Keep tracking the captured pointer outside the viewport.
+function handlePanStart(event) {
+  if (!props.view.canPan || drag || event.button !== 0 || !event.isPrimary) return
+  event.currentTarget.setPointerCapture(event.pointerId)
+  drag = { id: event.pointerId, x: event.clientX, y: event.clientY }
+}
+
+function handlePanMove(event) {
+  if (event.pointerId !== drag?.id) return
+  emit('pan', event.clientX - drag.x, event.clientY - drag.y)
+  drag.x = event.clientX
+  drag.y = event.clientY
+}
+
+function handlePanEnd(event) {
+  if (event.pointerId === drag?.id) drag = undefined
+}
+
+// Viewport shortcuts for Fit, 1:1, zoom steps and arrow-key panning.
+function handleKeydown(event) {
+  if (event.ctrlKey || event.metaKey || event.altKey) return
+  const zoom = { '+': 'in', '=': 'in', '-': 'out', 0: 'fit', 1: 'actual' }[event.key]
+  const pan = { ArrowLeft: [40, 0], ArrowRight: [-40, 0], ArrowUp: [0, 40], ArrowDown: [0, -40] }[event.key]
+  if (zoom) emit('zoom', zoom)
+  else if (pan && props.view.canPan) emit('pan', ...pan)
+  else return
+  event.preventDefault()
+}
+
+// Fullscreen display and Exit fullscreen. Escape can also change the browser state.
 function handleFullscreenChange(event) {
   isFullscreen.value = document.fullscreenElement === event.currentTarget
 }
@@ -42,6 +128,15 @@ async function handleFullscreen() {
     alt="Live camera image"
     role="region"
     aria-label="Stream viewport"
+    :tabindex="hasFrame ? 0 : undefined"
+    :can-pan="view.canPan"
+    :transform="view.transform"
+    :pixelated="view.pixelated"
+    @wheel.self="handleWheel"
+    @pointerdown.self="handlePanStart"
+    @pointermove="handlePanMove"
+    @lostpointercapture="handlePanEnd"
+    @keydown.self="handleKeydown"
     @fullscreenchange="handleFullscreenChange"
     @keydown.esc="isFullscreen && handleFullscreen()"
   >

@@ -5,6 +5,7 @@ defineProps({ text: { type: String, required: true }, above: Boolean })
 const id = useId()
 const tip = useTemplateRef('tip')
 
+// Open the tooltip for pointer hover or visible keyboard focus.
 function handleShow(event) {
   if (event.pointerType === 'touch' || (event.type === 'focusin' && !event.target.matches(':focus-visible'))) return
   tip.value.showPopover()

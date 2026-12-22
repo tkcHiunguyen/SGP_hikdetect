@@ -16,6 +16,11 @@
 - Hàm cục bộ gắn trực tiếp vào sự kiện Vue dùng `handle…`, kể cả khi truyền tham số. Có thể gọi thẳng `emit`, phương thức của router và store. Action gửi yêu cầu từ Pinia dùng `request…`.
 - Class tự viết trong CSS dùng `kebab-case`. Biến dùng chung trong `tokens.css` bắt đầu bằng `--hk-`. Giữ nguyên utility Tailwind, tên trường HTTP và Socket.IO. Tên file SVG dùng `kebab-case` cho Phosphor, `snake_case` cho Material.
 
+## Chú thích theo nhóm chức năng
+
+- Trong `src/`, đặt comment `//` ngắn bằng tiếng Anh ngay trước nhóm hàm xử lý cùng một chức năng. Dùng tên nút hoặc thao tác trên giao diện để dễ tìm trong VS Code, ví dụ `// Zoom toolbar actions`. Một comment chung là đủ cho cả nhóm. Chỉ giải thích thêm khi logic khó hiểu và cập nhật comment khi hành vi thay đổi.
+- Khi nhiều nút dùng chung hàm điều phối, đặt tên riêng cho từng handler cục bộ theo thao tác, ví dụ `handleFitZoom`, `handleZoomIn`, `handleZoomOut` và `handleActualZoom`. Có thể tham chiếu trực tiếp hàm đã có tên trong composable hoặc store.
+
 ## Tổ chức tính năng theo trang
 
 - `src/router.js` khai báo điều hướng đến `src/pages/*Page.vue`. Mỗi trang ghép các khối chức năng và quản lý bố cục.

@@ -8,12 +8,14 @@ export function useDeviceScan(cameras) {
   const retryId = ref(0)
   let retryTimer
 
+  // Clear the Refresh countdown when the notice closes or the list unmounts.
   function handleDismissRetry() {
     clearTimeout(retryTimer)
     retrySeconds.value = 0
   }
   onScopeDispose(handleDismissRetry)
 
+  // Count down to the store's retry deadline, even if a timer fires late.
   function showRetryNotice(retryAtMs) {
     retryId.value++
     function updateRetry() {
@@ -26,6 +28,7 @@ export function useDeviceScan(cameras) {
     updateRetry()
   }
 
+  // Refresh device list. The camera store decides when another scan is allowed.
   async function handleRefresh() {
     handleDismissRetry()
     const result = await cameras.requestDeviceScan()

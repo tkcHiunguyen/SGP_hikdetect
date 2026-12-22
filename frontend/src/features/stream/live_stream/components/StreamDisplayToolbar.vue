@@ -26,13 +26,35 @@ import AppIcon from '@/components/ui/AppIcon.vue'
 import AppToolbar from '@/components/ui/AppToolbar.vue'
 import AppTooltip from '@/components/ui/AppTooltip.vue'
 
+const props = defineProps({ zoom: { type: Object, required: true } })
+const emit = defineEmits(['zoom'])
 const cameras = useCameraStore()
 const hidden = defineModel('hidden', { type: Boolean, default: false })
+const zoomDisabled = computed(() => props.zoom.disabled)
 
+// Zoom toolbar actions. useViewportZoom handles both button and viewport commands.
+function handleFitZoom() {
+  emit('zoom', 'fit')
+}
+
+function handleZoomOut() {
+  emit('zoom', 'out')
+}
+
+function handleZoomIn() {
+  emit('zoom', 'in')
+}
+
+function handleActualZoom() {
+  emit('zoom', 'actual')
+}
+
+// Button labels and icons. Tools without run or alternate only display a tooltip and icon.
 const toolGroups = reactive([
   {
     label: 'Acquisition',
     tools: [
+      // Start acquisition and Stop acquisition change the camera's streaming state.
       {
         active: computed(() => cameras.streaming),
         disabled: computed(() => !cameras.connectedDeviceId || cameras.connectionBusy),
@@ -40,6 +62,7 @@ const toolGroups = reactive([
         label: 'Start acquisition', icon: renderContinuously, motion: 'play',
         alternate: { label: 'Stop acquisition', icon: stop, motion: 'stop' },
       },
+      // Hide image and Show image only toggle the local preview.
       {
         active: hidden,
         label: 'Hide image', icon: eyeClosed, motion: 'blink',
@@ -76,15 +99,30 @@ const toolGroups = reactive([
   {
     label: 'Zoom',
     tools: [
-      { label: 'Fit window', icon: fitToWindow, color: 'var(--hk-accent-ink)', motion: 'fit' },
-      { label: 'Zoom out', icon: zoomOut, motion: 'zoom-out' },
+      {
+        label: 'Fit window', icon: fitToWindow, motion: 'fit',
+        pressed: computed(() => props.zoom.isFit),
+        disabled: zoomDisabled, run: handleFitZoom,
+      },
+      {
+        label: 'Zoom out', icon: zoomOut, motion: 'zoom-out',
+        disabled: computed(() => !props.zoom.canZoomOut), run: handleZoomOut,
+      },
       { label: 'Fit' },
-      { label: 'Zoom in', icon: zoomIn, motion: 'zoom-in' },
-      { label: 'Actual size (1:1)', icon: actualSize, motion: 'focus' },
+      {
+        label: 'Zoom in', icon: zoomIn, motion: 'zoom-in',
+        disabled: computed(() => !props.zoom.canZoomIn), run: handleZoomIn,
+      },
+      {
+        label: 'Actual size (1:1)', icon: actualSize, motion: 'focus',
+        pressed: computed(() => props.zoom.isActual),
+        disabled: zoomDisabled, run: handleActualZoom,
+      },
     ],
   },
 ])
 
+// Toolbar clicks run the configured action or switch to the alternate icon and label.
 function handleToolClick(tool) {
   if (tool.run) return tool.run()
   if (tool.alternate) tool.active = !tool.active
@@ -106,11 +144,11 @@ function handleToolClick(tool) {
             variant="ghost"
             icon-only
             :disabled="tool.disabled"
-            :text-color="tool.active ? (tool.alternate.color ?? 'var(--hk-accent-ink)') : (tool.color ?? 'var(--hk-text)')"
+            :text-color="tool.active || tool.pressed ? (tool.alternate?.color ?? 'var(--hk-accent-ink)') : 'var(--hk-text)'"
             hover-color="var(--hk-green-light)"
             hover-text-color="var(--hk-black)"
             :aria-labelledby="descriptionId"
-            :aria-pressed="tool.alternate ? Boolean(tool.active) : undefined"
+            :aria-pressed="tool.alternate ? Boolean(tool.active) : tool.pressed"
             @click="handleToolClick(tool)"
           >
             <AppIcon
@@ -120,9 +158,9 @@ function handleToolClick(tool) {
             />
           </AppButton>
         </AppTooltip>
-        <span v-else class="min-w-9 cursor-default text-center text-[length:var(--hk-font-size-panel-body)] font-bold select-none">
-          {{ tool.label }}
-        </span>
+        <output v-else aria-label="Zoom level" class="min-w-10 cursor-default text-center text-[length:var(--hk-font-size-panel-body)] font-bold tabular-nums select-none">
+          {{ zoom.label }}
+        </output>
       </template>
     </div>
   </AppToolbar>

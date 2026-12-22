@@ -7,6 +7,7 @@ import { listenForCameraEvents } from './services/camera/cameraSocket.js'
 import { socket } from './services/socket.js'
 
 const cameras = useCameraStore()
+// Keep camera status synchronized across page changes with one Socket.IO subscription.
 const stopListening = listenForCameraEvents(
   socket,
   cameras.applyDevices,

@@ -1,3 +1,4 @@
+// Preserve the HTTP status and optional error body for camera action handlers.
 async function requestJson(path, options) {
   const response = await fetch(path, { cache: 'no-store', ...options })
   if (!response.ok) {

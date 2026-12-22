@@ -7,10 +7,12 @@ const RETRYABLE_CLOSE_CODES = new Set([1000, 1001, 1005, 1006, 1011, 1012, 1013]
 const MIN_STREAM_DIALOG_MS = 1000
 const MAX_PREVIEW_LOADING_MS = 5000
 
+// Retry dropped previews, but stop on invalid frames or rendering errors.
 function canRetry(event, reason) {
   return !reason && RETRYABLE_CLOSE_CODES.has(event.code)
 }
 
+// Live View preview and loading dialogs for an existing camera session.
 export function useCameraPreview(cameras, hidden, viewport, emit) {
   const hasFrame = ref(false)
   const loading = ref(false)
@@ -39,11 +41,13 @@ export function useCameraPreview(cameras, hidden, viewport, emit) {
     stopDelay.value = false
   })
 
+  // Publish image visibility and header readings together.
   function displayFrame(info) {
     hasFrame.value = !!info
     emit('frame', info)
   }
 
+  // Hide image and canvas replacement both close the current preview socket.
   watch([deviceId, () => viewport.value?.surface], ([id, canvas], _, onCleanup) => {
     displayFrame(null)
     if (!id || !canvas) return
@@ -71,12 +75,14 @@ export function useCameraPreview(cameras, hidden, viewport, emit) {
       maxTimer = setTimeout(finishLoading, MAX_PREVIEW_LOADING_MS)
     }
 
+    // Dismiss the startup dialog without cancelling a pending frame.
     function finishLoading() {
       clearTimeout(minTimer)
       clearTimeout(maxTimer)
       loading.value = false
     }
 
+    // Open or retry the preview socket for the current canvas.
     function open() {
       if (disposed) return
       stop = openCameraStream(id, (info, pixels) => {

@@ -6,6 +6,70 @@ import { effectScope, h, nextTick, reactive, ref, shallowRef } from 'vue'
 import { renderToString } from 'vue/server-renderer'
 import { openCameraStream } from '../src/services/camera/cameraStreamSocket.js'
 import { useCameraPreview } from '../src/features/stream/live_stream/useCameraPreview.js'
+import { useViewportZoom } from '../src/features/stream/live_stream/useViewportZoom.js'
+
+test('zoom keeps the anchor, constrains pan and preserves the view only within the same stream', async t => {
+  const scope = effectScope()
+  t.after(() => scope.stop())
+  const frame = shallowRef(null)
+  const { controls, view, handleZoom, handlePan, handleResize } = scope.run(() => useViewportZoom(frame))
+  handleResize(1000, 600)
+  assert.equal(controls.value.disabled, true)
+  assert.equal(controls.value.isFit, false)
+  assert.equal(controls.value.isActual, false)
+  const first = { device_id: 'cam', stream_epoch: 1, width: 1600, height: 1200 }
+  frame.value = first
+  await nextTick()
+  assert.equal(controls.value.label, 'Fit')
+  assert.equal(controls.value.isFit, true)
+  assert.equal(view.value.canPan, false)
+  assert.equal(view.value.pixelated, false)
+  handleZoom('actual')
+  assert.equal(controls.value.isFit, false)
+  assert.equal(controls.value.isActual, true)
+  assert.equal(view.value.pixelated, true)
+  handleZoom('in', 200, -100)
+  assert.equal(controls.value.label, '125%')
+  assert.equal(view.value.transform, 'translate(-50px, 25px) scale(2.5)')
+  handleZoom('in', 200, -100, 2)
+  assert.equal(controls.value.label, '195%')
+  handleZoom('out', 200, -100, 2)
+  assert.equal(view.value.transform, 'translate(-50px, 25px) scale(2.5)')
+  handlePan(5000, -5000)
+  assert.equal(view.value.transform, 'translate(500px, -450px) scale(2.5)')
+  handleResize(1000, 600, 1.25)
+  assert.equal(view.value.transform, 'translate(300px, -300px) scale(2)')
+  handleZoom('fit')
+  assert.equal(controls.value.isFit, true)
+  assert.equal(controls.value.isActual, false)
+  handleZoom('actual')
+  assert.equal(view.value.transform, 'translate(0px, 0px) scale(1.6)')
+  for (let i = 0; i < 12; i++) handleZoom('in')
+  assert.equal(controls.value.label, '800%')
+  assert.equal(controls.value.canZoomIn, false)
+  frame.value = null
+  await nextTick()
+  assert.equal(controls.value.disabled, true)
+  frame.value = { ...first, frame_index: 2 }
+  await nextTick()
+  assert.equal(controls.value.label, '800%')
+  frame.value = { ...first, stream_epoch: 2 }
+  await nextTick()
+  assert.equal(controls.value.label, 'Fit')
+  for (let i = 0; i < 6; i++) handleZoom('out')
+  assert.equal(controls.value.canZoomOut, false)
+  assert.equal(view.value.pixelated, false)
+  handleResize(1000, 600)
+  handleZoom('out')
+  assert.equal(controls.value.label, '30%')
+  handleResize(1920, 1080)
+  assert.equal(controls.value.label, '54%')
+  assert.equal(controls.value.canZoomOut, false)
+  assert.equal(view.value.canPan, false)
+  frame.value = { ...frame.value, width: 800 }
+  await nextTick()
+  assert.equal(view.value.transform, '')
+})
 
 test('live header renders zero gain, bandwidth precision and missing readings', async t => {
   const server = await createServer({
