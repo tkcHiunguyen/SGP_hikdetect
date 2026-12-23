@@ -58,6 +58,8 @@ Nếu riêng kênh xem ảnh bị ngắt, FE thử mở lại tối đa 5 lần 
 
 **Show sharpness** đo độ nét trên toàn bộ ảnh gốc bằng phương sai Laplacian như ứng dụng Qt. Mỗi 150 ms, Web Worker nhận frame mới nhất nếu đã xử lý xong mẫu trước. **Current Score** là điểm của mẫu vừa đo. **Current Max** là điểm cao nhất trong các mẫu kể từ khi bật. Tắt Sharpness, ẩn ảnh hoặc mất phiên xem sẽ dừng đo và xóa cả hai điểm. Chức năng này không thay đổi thông số Sharpness của camera.
 
+Nút **Show histogram** chỉ bật khi Live View đang hiển thị ảnh. Biểu đồ đếm pixel trên toàn bộ frame gốc trước khi zoom, xoay hoặc vẽ lớp phủ. Mỗi cột ứng với một mức xám từ 0 đến 255. Ảnh Mono8 được đếm trực tiếp. Ảnh RGB8 và BGR8 được chuyển sang Gray8 một lần trong Web Worker dùng chung với Sharpness. Đóng cửa sổ sẽ dừng đếm và xóa kết quả Histogram. Thao tác này không gửi yêu cầu đến backend.
+
 **Stop acquisition** dừng thu ảnh và giữ camera kết nối. Popup **Stopping camera stream** hiện ngay khi bấm, kể cả khi đã ẩn ảnh. Popup chỉ đóng khi yêu cầu kết thúc và đã hiển thị ít nhất 1 giây.
 
 ## Gọi component UI
@@ -72,6 +74,8 @@ Trong file Vue, dùng `@` cho thư mục `src`, ví dụ `import AppButton from 
 ```
 
 - `AppButton` hỗ trợ `primary` (mặc định), `outline`, `ghost`, `danger`, `navigation` và `attached`. Dùng `attached` cho nút ở mép phải thẻ thiết bị. `selected` đánh dấu nút `navigation` đang chọn. `color` đổi nền ở kiểu primary/attached, viền ở kiểu outline/danger/navigation và màu chữ ở kiểu ghost. `text-color` chỉnh màu chữ mặc định. `disabled` và `loading` khóa nút. `loading-label` đặt nhãn đang xử lý.
+- `AppModal` nhận `v-model:open`, `title` và kích thước do nơi gọi đặt qua `width`, `height` (số tính bằng px hoặc chuỗi CSS). Kéo thanh tiêu đề hoặc dùng phím mũi tên khi tiêu đề có tiêu điểm để di chuyển. Dùng `:draggable="false"` để khóa vị trí và `:close-on-esc="false"` để tắt phím Esc.
+- Bật riêng từng nút bằng `show-ok`, `show-apply`, `show-cancel` hoặc thêm nút qua slot `#actions`. OK phát `ok` và đóng. Apply phát `apply` và giữ cửa sổ mở. Cancel, × và Esc phát `cancel` rồi đóng. Histogram chỉ dùng `show-ok`.
 - `AppToggle` dùng `v-model` kiểu Boolean và cần `label`. `color` chỉnh màu khi bật, `off-color` chỉnh màu khi tắt, `thumb-color` chỉnh màu núm khi bật. `disabled` khóa công tắc.
 - `AppIcon` nhận `src` và `size` gồm `xs`, `sm` (mặc định), `md`, `lg`, `xl`, tương ứng 14, 16, 20, 24, 32 px ở cỡ chữ gốc 16 px. Dùng `flip-x` để lật cả hình và hướng trượt.
 - Dùng `<AppIcon :src="refreshIcon" hover-motion="spin" />` trong `AppButton`. Hiệu ứng chạy một lần khi rê chuột hoặc dùng phím Tab. Mặc định là `pop`. Các kiểu khác gồm `pulse`, `slide`, `blink`, `focus`, `grid`, `trace`, `sharpen`, `reset`, `rotate-left`, `rotate-right`, `fit`, `zoom-in` và `zoom-out`.

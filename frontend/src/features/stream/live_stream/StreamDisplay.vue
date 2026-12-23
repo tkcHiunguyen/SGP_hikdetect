@@ -10,9 +10,11 @@ const hidden = ref(false)
 const crosshair = ref(false)
 const grid = ref(false)
 const sharpness = ref(false)
+const histogramOpen = ref(false)
 const frameInfo = shallowRef(null)
 const viewport = useTemplateRef('viewport')
 const saving = ref(false)
+
 // The toolbar and viewport share the current preview's zoom, pan and rotation.
 const { controls, view, handleZoom, handleRotate, handlePan, handleResize } = useViewportZoom(frameInfo)
 
@@ -54,11 +56,13 @@ async function handleCaptureFrame() {
         :capture-disabled="!frameInfo || saving"
         :zoom="controls"
         @capture="handleCaptureFrame"
+        @histogram="histogramOpen = true"
         @zoom="handleZoom"
         @rotate="handleRotate"
       />
       <StreamDisplayViewport
         ref="viewport"
+        v-model:histogram-open="histogramOpen"
         :crosshair="crosshair"
         :grid="grid"
         :sharpness="sharpness"

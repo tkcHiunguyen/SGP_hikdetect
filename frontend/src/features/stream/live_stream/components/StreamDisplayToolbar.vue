@@ -27,7 +27,7 @@ import AppToolbar from '@/components/ui/AppToolbar.vue'
 import AppTooltip from '@/components/ui/AppTooltip.vue'
 
 const props = defineProps({ captureDisabled: Boolean, zoom: { type: Object, required: true } })
-const emit = defineEmits(['capture', 'zoom', 'rotate'])
+const emit = defineEmits(['capture', 'histogram', 'zoom', 'rotate'])
 const cameras = useCameraStore()
 const hidden = defineModel('hidden', { type: Boolean, default: false })
 const crosshair = defineModel('crosshair', { type: Boolean, default: false })
@@ -64,6 +64,11 @@ function handleRotateRight() {
 // Save frame downloads the current camera canvas at its original resolution.
 function handleCaptureFrame() {
   emit('capture')
+}
+
+// Show histogram opens the Live View dialog.
+function handleShowHistogram() {
+  emit('histogram')
 }
 
 // Button labels and icons. Tools without run or alternate only display a tooltip and icon.
@@ -107,7 +112,10 @@ const toolGroups = reactive([
         active: grid, label: 'Show grid', icon: gridNormal, motion: 'grid', disabled: viewDisabled,
         alternate: { label: 'Hide grid', icon: gridNormal, motion: 'grid' },
       },
-      { label: 'Show histogram', icon: histogram, motion: 'trace' },
+      {
+        label: 'Show histogram', icon: histogram, motion: 'trace', disabled: viewDisabled,
+        run: handleShowHistogram, popup: 'dialog',
+      },
       // Show sharpness and Hide sharpness control local frame analysis.
       {
         active: sharpness, label: 'Show sharpness', icon: sharpnessIcon, motion: 'sharpen', disabled: viewDisabled,
@@ -180,6 +188,7 @@ function handleToolClick(tool) {
             hover-color="var(--hk-green-light)"
             hover-text-color="var(--hk-black)"
             :aria-labelledby="descriptionId"
+            :aria-haspopup="tool.popup"
             :aria-pressed="tool.alternate ? Boolean(tool.active) : tool.pressed"
             @click="handleToolClick(tool)"
           >

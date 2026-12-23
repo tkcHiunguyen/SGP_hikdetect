@@ -10,9 +10,15 @@ function toGray(pixels, format) {
   return gray
 }
 
+// Show histogram counts each Gray8 level directly, as in Qt's histogram window.
+function calculateHistogram(gray) {
+  const bins = new Array(256).fill(0)
+  for (let i = 0; i < gray.length; i++) bins[gray[i]]++
+  return bins
+}
+
 // Show sharpness matches Qt's cv2.Laplacian(gray, cv2.CV_64F).var() on the full frame.
-function calculateSharpness({ width, height, pixel_format: format }, pixels) {
-  const gray = toGray(pixels, format)
+function calculateSharpness({ width, height }, gray) {
   let sum = 0
   let sumSquares = 0
   // OpenCV reflects the adjacent pixel at each border, including one-pixel dimensions.
@@ -34,7 +40,11 @@ function calculateSharpness({ width, height, pixel_format: format }, pixels) {
   return sumSquares / gray.length - (sum / gray.length) ** 2
 }
 
-// The preview socket has validated dimensions, format and payload length.
-self.onmessage = ({ data: { info, pixels } }) => {
-  self.postMessage(calculateSharpness(info, pixels))
+// Both tools share a single conversion of the validated preview frame.
+self.onmessage = ({ data: { info, pixels, sharpness, histogram } }) => {
+  const gray = toGray(pixels, info.pixel_format)
+  self.postMessage({
+    score: sharpness ? calculateSharpness(info, gray) : null,
+    bins: histogram ? calculateHistogram(gray) : null,
+  })
 }

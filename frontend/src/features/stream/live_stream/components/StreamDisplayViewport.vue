@@ -2,14 +2,16 @@
 import { computed, onMounted, onUnmounted, ref, shallowRef, useTemplateRef, watch } from 'vue'
 import { useCameraStore } from '@/stores/cameraStore.js'
 import { useCameraPreview } from '../useCameraPreview.js'
-import { useFrameSharpness } from '../useFrameSharpness.js'
+import { useFrameAnalysis } from '../useFrameAnalysis.js'
 import fullscreenIcon from '@/assets/icons/material/fullscreen.svg'
 import AppButton from '@/components/ui/AppButton.vue'
 import AppDialog from '@/components/ui/AppDialog.vue'
 import AppIcon from '@/components/ui/AppIcon.vue'
 import AppImageOverlay from '@/components/ui/AppImageOverlay.vue'
+import AppModal from '@/components/ui/AppModal.vue'
 import AppTooltip from '@/components/ui/AppTooltip.vue'
 import AppViewport from '@/components/ui/AppViewport.vue'
+import StreamHistogramChart from './StreamHistogramChart.vue'
 import StreamSharpnessOverlay from './StreamSharpnessOverlay.vue'
 
 const props = defineProps({
@@ -20,6 +22,7 @@ const props = defineProps({
   view: { type: Object, required: true },
 })
 const emit = defineEmits(['frame', 'resize', 'zoom', 'pan'])
+const histogramOpen = defineModel('histogramOpen', { type: Boolean, required: true })
 const cameras = useCameraStore()
 const viewport = useTemplateRef('viewport')
 const hidden = computed(() => props.hidden)
@@ -29,8 +32,10 @@ const { deviceId, frame, hasFrame, loading, stopping, captureFrame, getPixelRead
   useCameraPreview(cameras, hidden, viewport, handlePreviewEvent)
 defineExpose({ captureFrame })
 
-// Show sharpness uses camera pixels before viewport transforms and overlays.
-const { currentScore, maxScore } = useFrameSharpness(frame, computed(() => props.sharpness))
+// Show sharpness and Show histogram use camera pixels before viewport transforms and overlays.
+const { currentScore, maxScore, histogramBins } = useFrameAnalysis(
+  frame, computed(() => props.sharpness), histogramOpen,
+)
 
 // Show grid moves the same grid above the image, keeping the margins unchanged.
 const gridLayer = computed(() => props.grid && hasFrame.value ? 'overlay' : 'background')
@@ -201,5 +206,8 @@ async function handleFullscreen() {
       </AppButton>
     </AppTooltip>
   </AppViewport>
+  <AppModal v-model:open="histogramOpen" title="Histogram" :width="640" :height="360" show-ok>
+    <StreamHistogramChart v-if="histogramOpen" :bins="histogramBins" />
+  </AppModal>
   <AppDialog loading :open="loading || stopping" :title="stopping ? 'Stopping camera stream' : 'Loading camera stream'" />
 </template>
