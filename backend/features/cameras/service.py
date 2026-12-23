@@ -35,27 +35,17 @@ class CameraService:
     def current_stream() -> StreamRuntime | None:
         return mvs.current_stream()
 
-    @staticmethod
-    def _status(device_id: str | None) -> CameraConnectionStatus:
-        stream = mvs.current_stream()
-        return CameraConnectionStatus(
-            connected=device_id is not None, device_id=device_id,
-            streaming=stream is not None and stream.device_id == device_id,
-        )
-
-    async def _publish_connection(self, device_id: str | None) -> CameraConnectionStatus:
-        status = self._status(device_id)
+    async def _publish_connection(self, status: CameraConnectionStatus) -> CameraConnectionStatus:
         await self._events.publish_connection(status)
         return status
 
     async def connection_status(self) -> CameraConnectionStatus:
         async with self._device_lock:
-            return self._status(await asyncio.to_thread(mvs.connected_device_id))
+            return await asyncio.to_thread(mvs.connection_status)
 
     async def refresh_connection_status(self) -> CameraConnectionStatus:
-        status = await self.connection_status()
-        await self._events.publish_connection(status)
-        return status
+        async with self._device_lock:
+            return await self._publish_connection(await asyncio.to_thread(mvs.connection_status))
 
     async def connect_device(self, request: ConnectDeviceRequest) -> CameraConnectionStatus:
         async with self._device_lock:
@@ -66,29 +56,44 @@ class CameraService:
             if asdict(current) != asdict(request):
                 raise CameraConflictError("Camera information changed. Refresh the device list.")
             try:
-                await asyncio.to_thread(mvs.connect_device, request.device_id)
+                status = await asyncio.to_thread(mvs.connect_device, request.device_id)
             except LookupError as exc:
                 raise CameraNotFoundError(str(exc)) from exc
             except ValueError as exc:
                 raise CameraConflictError(str(exc)) from exc
-        return await self._publish_connection(request.device_id)
+            return await self._publish_connection(status)
+
+    async def _publish_after_error(self) -> None:
+        # Acquisition can stop even when a later SDK call fails.
+        try:
+            await self._publish_connection(await asyncio.to_thread(mvs.connection_status))
+        except (OSError, RuntimeError) as exc:
+            logger.warning("Could not refresh camera connection after SDK error (%s).", exc)
 
     async def set_streaming(self, device_id: str, enabled: bool) -> CameraConnectionStatus:
         async with self._device_lock:
             try:
-                await asyncio.to_thread(mvs.set_streaming, device_id, enabled)
+                status = await asyncio.to_thread(mvs.set_streaming, device_id, enabled)
             except ValueError as exc:
                 raise CameraConflictError(str(exc)) from exc
             except (OSError, RuntimeError):
-                try:
-                    await self._publish_connection(await asyncio.to_thread(mvs.connected_device_id))
-                except (OSError, RuntimeError) as exc:
-                    logger.warning("Could not refresh camera connection after stream error (%s).", exc)
+                await self._publish_after_error()
                 raise
-        status = await self._publish_connection(device_id)
+            await self._publish_connection(status)
         if enabled and not status.streaming:
             raise RuntimeError("Camera acquisition stopped during startup")
         return status
+
+    async def reboot_device(self, device_id: str, connection_id: str) -> CameraConnectionStatus:
+        async with self._device_lock:
+            try:
+                await asyncio.to_thread(mvs.reboot_device, device_id, connection_id)
+            except ValueError as exc:
+                raise CameraConflictError(str(exc)) from exc
+            except (OSError, RuntimeError):
+                await self._publish_after_error()
+                raise
+            return await self._publish_connection(CameraConnectionStatus(connected=False, device_id=None))
 
     async def disconnect_device(self, device_id: str) -> CameraConnectionStatus:
         async with self._device_lock:
@@ -96,7 +101,7 @@ class CameraService:
                 await asyncio.to_thread(mvs.disconnect_device, device_id)
             except ValueError as exc:
                 raise CameraConflictError(str(exc)) from exc
-        return await self._publish_connection(None)
+            return await self._publish_connection(CameraConnectionStatus(connected=False, device_id=None))
 
     def shutdown(self) -> None:
         try:

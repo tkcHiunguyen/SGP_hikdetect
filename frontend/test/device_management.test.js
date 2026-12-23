@@ -125,8 +125,10 @@ const gige = {
 }
 const usb = { ...gige, device_id: 'USB3:guid:B', serial: 'S2', transport: 'USB3', ip: null,
   mac_address: null, subnet_mask: null }
-const connected = { connected: true, streaming: false, device_id: gige.device_id, message: 'Camera connected' }
-const disconnected = { connected: false, streaming: false, device_id: null }
+const connected = {
+  connected: true, streaming: false, device_id: gige.device_id, connection_id: 'a'.repeat(32), message: 'Camera connected',
+}
+const disconnected = { connected: false, streaming: false, device_id: null, connection_id: null }
 
 test('connect posts only the clicked summary once and preserves independent selection', async t => {
   const { store, socket, pinia, scope } = openDeviceList(t)
@@ -153,6 +155,7 @@ test('connect posts only the clicked summary once and preserves independent sele
   assert.deepEqual(await request, connected)
   assert.equal(store.connectingDeviceId, null)
   assert.equal(useCameraStore(pinia).connectedDeviceId, gige.device_id)
+  assert.equal(store.connectionId, connected.connection_id)
   assert.equal(store.connectionState, 'connected')
   assert.equal(store.selectedDevice.device_id, usb.device_id)
   assert.match(connectionLabel(store.devices[0]), /^Disconnect /)
@@ -227,9 +230,85 @@ test('failed disconnects keep the active camera and late replies respect newer S
   assert.equal(store.connectionBusy, false)
 })
 
+test('reboot posts the confirmed session, blocks repeat actions and clears the connection', async t => {
+  const { store, socket } = openDeviceList(t)
+  const pending = Promise.withResolvers()
+  const fetch = t.mock.method(globalThis, 'fetch', () => pending.promise)
+  await store.requestDeviceReboot(gige.device_id, connected.connection_id)
+  socket.emit('camera-devices', [usb, gige])
+  store.selectDevice(0)
+  socket.emit('camera-connection', { ...connected, streaming: true })
+  await store.requestDeviceReboot(usb.device_id, connected.connection_id)
+  await store.requestDeviceReboot(gige.device_id)
+  assert.equal(fetch.mock.callCount(), 0)
+  const request = store.requestDeviceReboot(gige.device_id, connected.connection_id)
+  assert.equal(store.connectionState, 'rebooting')
+  assert.equal(store.rebootingDeviceId, gige.device_id)
+  await store.requestDeviceReboot(gige.device_id, connected.connection_id)
+  await store.requestDeviceDisconnection(gige)
+  await store.requestStreamToggle()
+  assert.equal(fetch.mock.callCount(), 1)
+  const [path, options] = fetch.mock.calls[0].arguments
+  assert.equal(path, '/api/camera/reboot-device')
+  assert.equal(options.method, 'POST')
+  assert.deepEqual(JSON.parse(options.body), { device_id: gige.device_id, connection_id: connected.connection_id })
+
+  pending.resolve(Response.json(disconnected))
+  assert.deepEqual(await request, disconnected)
+  assert.equal(store.connectionState, 'disconnected')
+  assert.equal(store.connectionId, null)
+  assert.equal(store.streaming, false)
+  assert.equal(store.selectedDevice.device_id, usb.device_id)
+  assert.equal(store.rebootingDeviceId, null)
+  assert.equal(store.connectionBusy, false)
+})
+
+test('reboot rejects invalid status and an old confirmation after the same camera reconnects', async t => {
+  const { store, socket } = openDeviceList(t)
+  socket.emit('camera-connection', connected)
+  t.mock.method(console, 'log', () => {})
+  const fetch = t.mock.method(globalThis, 'fetch', () => Response.json(connected))
+  assert.equal(await store.requestDeviceReboot(gige.device_id, connected.connection_id), null)
+  assert.equal(store.connectionState, 'connected')
+  const pending = Promise.withResolvers()
+  fetch.mock.mockImplementation(() => pending.promise)
+  const request = store.requestDeviceReboot(gige.device_id, connected.connection_id)
+  const next = { ...connected, connection_id: 'b'.repeat(32) }
+  socket.emit('camera-connection', next)
+  pending.resolve(Response.json(disconnected))
+  await request
+  assert.equal(store.connectedDeviceId, gige.device_id)
+  assert.equal(store.connectionId, next.connection_id)
+  assert.equal(store.connectionBusy, false)
+  await store.requestDeviceReboot(gige.device_id, connected.connection_id)
+  assert.equal(fetch.mock.callCount(), 2)
+})
+
+test('reboot distinguishes an unconfirmed command from accepted reset with cleanup failure', async t => {
+  const { store, socket } = openDeviceList(t)
+  t.mock.method(console, 'log', () => {})
+  const pending = Promise.withResolvers()
+  const fetch = t.mock.method(globalThis, 'fetch', () => pending.promise)
+  socket.emit('camera-connection', connected)
+  const request = store.requestDeviceReboot(gige.device_id, connected.connection_id)
+  socket.emit('camera-connection', disconnected)
+  pending.resolve(Response.json({ error: { code: 'HTTP_503' } }, { status: 503 }))
+  assert.equal(await request, null)
+  assert.equal(store.connectionId, null)
+
+  socket.emit('camera-connection', connected)
+  fetch.mock.mockImplementation(() => Response.json({
+    ...disconnected, error: { code: 'REBOOT_CLEANUP_FAILED' },
+  }, { status: 503 }))
+  const result = await store.requestDeviceReboot(gige.device_id, connected.connection_id)
+  assert.equal(result.cleanupFailed, true)
+  assert.equal(store.connectionState, 'disconnected')
+  assert.equal(fetch.mock.callCount(), 2)
+})
+
 test('camera-connection status highlights the connected card and survives list reorder', t => {
   const { store, socket } = openDeviceList(t)
-  socket.emit('camera-connection', { connected: true, streaming: false, device_id: gige.device_id })
+  socket.emit('camera-connection', connected)
   socket.emit('camera-devices', [usb, gige])
   store.selectDevice(0)
   assert.equal(store.connectedDeviceId, gige.device_id)
@@ -237,7 +316,7 @@ test('camera-connection status highlights the connected card and survives list r
   socket.emit('camera-devices', [gige, usb])
   assert.equal(store.connectedDeviceId, gige.device_id)
   assert.equal(store.selectedDevice.device_id, usb.device_id)
-  socket.emit('camera-connection', { connected: false, streaming: false, device_id: null })
+  socket.emit('camera-connection', disconnected)
   assert.equal(store.connectedDeviceId, null)
   assert.equal(store.selectedDevice.device_id, usb.device_id)
 })
@@ -312,11 +391,14 @@ test('invalid connection events are ignored and a newer socket status wins over 
   socket.emit('camera-devices', [gige])
   socket.emit('camera-connection', connected)
   const invalid = [
-    { connected: true, streaming: false, device_id: '' },
+    { ...connected, device_id: '' },
+    { ...connected, connection_id: undefined },
+    { ...connected, connection_id: 'x'.repeat(32) },
+    { ...disconnected, connection_id: connected.connection_id },
     { ...connected, device_id: 'x'.repeat(129) },
     { ...connected, streaming: 'true', device_id: usb.device_id },
-    { connected: false, streaming: false },
-    { connected: false, streaming: true, device_id: null },
+    { ...disconnected, device_id: undefined },
+    { ...disconnected, streaming: true },
     { ...disconnected, device_id: gige.device_id },
   ]
   for (const status of invalid) {
@@ -330,7 +412,7 @@ test('invalid connection events are ignored and a newer socket status wins over 
   const pending = Promise.withResolvers()
   t.mock.method(globalThis, 'fetch', () => pending.promise)
   const request = store.requestDeviceConnection(gige)
-  socket.emit('camera-connection', { connected: true, streaming: false, device_id: usb.device_id })
+  socket.emit('camera-connection', { ...connected, device_id: usb.device_id, connection_id: 'b'.repeat(32) })
   pending.resolve(Response.json(connected))
   assert.deepEqual(await request, connected)
   assert.equal(store.connectedDeviceId, usb.device_id)

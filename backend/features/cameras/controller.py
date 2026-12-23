@@ -3,9 +3,9 @@ import asyncio
 from fastapi import HTTPException, Response, WebSocket, WebSocketDisconnect
 
 from ...exceptions import AppError
-from .errors import CameraConflictError, CameraNotFoundError
+from .errors import CameraConflictError, CameraNotFoundError, RebootCleanupError
 from .schemas import (
-    CameraConnectionStatus, CameraSummary, ConnectDeviceRequest, ConnectDeviceResponse, DeviceRequest,
+    CameraConnectionStatus, CameraSummary, ConnectDeviceRequest, ConnectDeviceResponse, DeviceRequest, RebootDeviceRequest,
 )
 from .service import camera_service
 
@@ -40,8 +40,7 @@ async def connect_camera_device(request: ConnectDeviceRequest) -> ConnectDeviceR
     except (ImportError, OSError, RuntimeError) as exc:
         failure = ConnectDeviceResponse(device_id=request.device_id, connected=False, message="Camera connection failed")
         raise AppError(503, failure.message, data=failure) from exc
-    return ConnectDeviceResponse(device_id=request.device_id, connected=True, streaming=status.streaming,
-                                 message="Camera connected")
+    return ConnectDeviceResponse(**status.model_dump(), message="Camera connected")
 
 
 async def disconnect_camera_device(request: DeviceRequest) -> CameraConnectionStatus:
@@ -52,6 +51,19 @@ async def disconnect_camera_device(request: DeviceRequest) -> CameraConnectionSt
         raise HTTPException(status_code=409, detail=str(exc)) from exc
     except (OSError, RuntimeError) as exc:
         raise HTTPException(status_code=503, detail="Camera disconnection failed.") from exc
+
+
+async def reboot_camera_device(request: RebootDeviceRequest) -> CameraConnectionStatus:
+    """Request DeviceReset and release the connection without reconnecting."""
+    try:
+        return await camera_service.reboot_device(request.device_id, request.connection_id)
+    except CameraConflictError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    except RebootCleanupError as exc:
+        raise AppError(503, "Reboot accepted, but camera handle cleanup failed.",
+                       code="REBOOT_CLEANUP_FAILED", data=CameraConnectionStatus(connected=False, device_id=None)) from exc
+    except (OSError, RuntimeError) as exc:
+        raise HTTPException(status_code=503, detail="Camera reboot could not be confirmed.") from exc
 
 
 async def _set_streaming(request: DeviceRequest, enabled: bool) -> CameraConnectionStatus:

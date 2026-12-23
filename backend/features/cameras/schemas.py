@@ -4,6 +4,7 @@ from typing import Annotated
 from pydantic import BaseModel, Field, with_config
 
 DeviceId = Annotated[str, Field(pattern=r"\S", max_length=128)]
+ConnectionId = Annotated[str, Field(pattern=r"^[0-9a-f]{32}$")]
 
 
 @dataclass(frozen=True)
@@ -32,14 +33,17 @@ class DeviceRequest(BaseModel, extra="forbid"):
     device_id: DeviceId
 
 
+class RebootDeviceRequest(DeviceRequest):
+    connection_id: ConnectionId
+
+
 class CameraConnectionStatus(BaseModel):
     connected: bool
     device_id: str | None
+    connection_id: ConnectionId | None = None
     streaming: bool = False
 
 
-class ConnectDeviceResponse(BaseModel):
-    connected: bool
+class ConnectDeviceResponse(CameraConnectionStatus):
     device_id: str
     message: str
-    streaming: bool = False

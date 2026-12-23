@@ -82,6 +82,15 @@ button:enabled:not([aria-disabled="true"]):is(:hover, :focus-visible) > span.app
     &[data-motion="slide"]::before { animation-name: slide; }
     &[data-motion="blink"]::before { animation-name: blink; }
     &[data-motion="pulse"]::before { animation-name: pulse; }
+    /* Press the power symbol's stem while keeping its ring still. */
+    &[data-motion="power"]::before {
+      clip-path: polygon(0 0, 38% 0, 38% 62%, 62% 62%, 62% 0, 100% 0, 100% 100%, 0 100%);
+    }
+    &[data-motion="power"]::after {
+      content: '';
+      clip-path: inset(0 38% 38%);
+      animation-name: power-press;
+    }
     &:is([data-motion="spin"], [data-motion="play"], [data-motion="reset"])::before { animation-name: spin; }
     &[data-motion="reset"]::before { animation-direction: reverse; }
     &[data-motion="play"]::after { animation-name: pop; }
@@ -135,6 +144,7 @@ button:enabled:not([aria-disabled="true"]):is(:hover, :focus-visible) > span.app
   50% { scale: .94; opacity: .7; }
 }
 
+@keyframes power-press { 36% { translate: 0 16%; } }
 @keyframes spin { to { rotate: 1turn; } }
 @keyframes turn { 45% { rotate: var(--angle); } }
 

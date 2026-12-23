@@ -1,7 +1,7 @@
 from fastapi import APIRouter
 
 from .controller import (
-    connect_camera_device, disconnect_camera_device, get_camera_connection_status, scan_camera_devices,
+    connect_camera_device, disconnect_camera_device, get_camera_connection_status, reboot_camera_device, scan_camera_devices,
     start_camera_stream, stop_camera_stream, stream_camera_frames,
 )
 from .schemas import CameraConnectionStatus, ConnectDeviceResponse
@@ -38,6 +38,15 @@ camera_router.post(
         503: {"description": "MVS camera disconnection failed"},
     },
 )(disconnect_camera_device)
+camera_router.post(
+    "/reboot-device",
+    operation_id="reboot_camera_device",
+    summary="Stop acquisition and reboot the connected camera",
+    responses={
+        409: {"description": "The confirmed camera connection is no longer active"},
+        503: {"description": "Reboot unconfirmed or handle cleanup failed after an accepted reboot"},
+    },
+)(reboot_camera_device)
 camera_router.post(
     "/start-stream",
     operation_id="start_camera_stream",

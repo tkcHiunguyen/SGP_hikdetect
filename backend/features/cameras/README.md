@@ -28,6 +28,7 @@ của camera cho máy chủ đó. `service.py` chỉ gọi adapter đã được
 | GET | `/api/camera/connection-status` | `get_camera_connection_status` | Available |
 | POST | `/api/camera/connect-device` | `connect_camera_device` | Available |
 | POST | `/api/camera/disconnect-device` | `disconnect_camera_device` | Available |
+| POST | `/api/camera/reboot-device` | `reboot_camera_device` | Available |
 | POST | `/api/camera/start-stream` | `start_camera_stream` | Available |
 | POST | `/api/camera/stop-stream` | `stop_camera_stream` | Available |
 
@@ -43,13 +44,13 @@ The backend checks the submitted fields against the last successful scan and ope
 
 | HTTP | Result |
 | --- | --- |
-| 200 | `{"connected":true,"streaming":false,"device_id":"GigE:mac:02:AB:CD:EF:00:01","message":"Camera connected"}` |
+| 200 | `{"connected":true,"streaming":false,"device_id":"GigE:mac:02:AB:CD:EF:00:01","connection_id":"e9273b11aa5b4a90becb16b752442bac","message":"Camera connected"}` |
 | 404 | The device is absent from the scan. See `detail`. |
 | 409 | The submitted data changed or another camera is connected. See `detail`. |
 | 422 | The request failed schema validation. See `detail`. |
 | 503 | MVS failed to connect. The response includes the requested `device_id`, `connected: false`, `streaming: false` and a message. |
 
-The backend holds one camera open. A repeat request checks the live connection and reuses it if still connected. Shutdown closes the device and destroys the handle before finalizing MVS.
+The backend holds one camera open. Each new open gets a unique `connection_id` (32 lowercase hexadecimal characters). A repeated Connect reuses the live handle and ID. Starting or stopping acquisition keeps the ID. Shutdown releases the handle before finalizing MVS.
 
 ## Disconnect device
 
@@ -57,10 +58,18 @@ POST only `{"device_id":"GigE:mac:02:AB:CD:EF:00:01"}` to `/api/camera/disconnec
 
 | HTTP | Result |
 | --- | --- |
-| 200 | `{"connected":false,"device_id":null,"streaming":false}`, including repeated requests while disconnected. |
+| 200 | `{"connected":false,"device_id":null,"connection_id":null,"streaming":false}`, including repeated requests while disconnected. |
 | 409 | A different camera is connected. Its handle stays open. |
 | 422 | The ID is missing, blank or longer than 128 characters, or the request includes extra fields. |
 | 503 | MVS failed to close the device or destroy the handle. |
+
+## Reboot device
+
+POST `{"device_id":"GigE:mac:02:AB:CD:EF:00:01","connection_id":"e9273b11aa5b4a90becb16b752442bac"}` to `/api/camera/reboot-device`. Capture both IDs when opening the confirmation dialog. Before stopping acquisition, the backend checks both IDs under the SDK lock. A closed or replaced connection returns 409, even for the same device. Missing or malformed IDs return 422.
+
+The backend sends `DeviceReset` once after acquisition stops. HTTP 200 confirms command acceptance and handle release. The camera can drop the link during CloseDevice and may still be restarting. Reconnect manually when it is ready.
+
+If acquisition cannot stop or the command fails, HTTP 503 means the reboot is unconfirmed. The backend publishes the current connection state. If the command succeeds but DestroyHandle fails, HTTP 503 includes `error.code = REBOOT_CLEANUP_FAILED` and the disconnected status. The backend retries only DestroyHandle before opening another handle or at shutdown. Never repeat a reboot to resolve this error.
 
 ## Connection status
 
@@ -68,9 +77,9 @@ POST only `{"device_id":"GigE:mac:02:AB:CD:EF:00:01"}` to `/api/camera/disconnec
 
 | State | Payload |
 | --- | --- |
-| Connected | `{"connected":true,"device_id":"GigE:mac:02:AB:CD:EF:00:01","streaming":false}` |
-| Streaming | `{"connected":true,"device_id":"GigE:mac:02:AB:CD:EF:00:01","streaming":true}` |
-| Disconnected | `{"connected":false,"device_id":null,"streaming":false}` |
+| Connected | `{"connected":true,"device_id":"GigE:mac:02:AB:CD:EF:00:01","connection_id":"e9273b11aa5b4a90becb16b752442bac","streaming":false}` |
+| Streaming | `{"connected":true,"device_id":"GigE:mac:02:AB:CD:EF:00:01","connection_id":"e9273b11aa5b4a90becb16b752442bac","streaming":true}` |
+| Disconnected | `{"connected":false,"device_id":null,"connection_id":null,"streaming":false}` |
 
 ## Live stream
 

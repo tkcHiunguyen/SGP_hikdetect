@@ -11,3 +11,7 @@ class CameraConflictError(Exception):
 
 class MvsCleanupError(RuntimeError):
     """MVS cleanup attempted every native release step but one or more failed."""
+
+
+class RebootCleanupError(MvsCleanupError):
+    """DeviceReset was accepted, but the SDK handle still needs releasing."""

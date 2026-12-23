@@ -8,9 +8,10 @@ from collections import Counter
 from dataclasses import dataclass, replace
 from ipaddress import IPv4Address
 from threading import Event, Lock
+from uuid import uuid4
 
-from .errors import MvsCleanupError
-from .schemas import CameraSummary
+from .errors import MvsCleanupError, RebootCleanupError
+from .schemas import CameraConnectionStatus, CameraSummary
 from .stream_runtime import Frame, StreamRuntime
 
 logger = logging.getLogger("uvicorn.hik")
@@ -20,9 +21,23 @@ METRICS_INTERVAL_SECONDS = 1
 _sdk_lock = Lock()  # Serialize lifecycle changes. Acquisition owns its handle until stop() joins.
 _device_info_by_id = {}
 _active_camera = None  # ponytail: one open camera. Use a map by device_id for simultaneous streams.
+_pending_destroy = None  # A reset handle is never live again, even if DestroyHandle fails.
 _stream: StreamRuntime | None = None
 _grabbing = False  # Native acquisition may remain active after the worker stops.
 _sdk = None
+
+
+@dataclass(frozen=True, slots=True)
+class _OpenCamera:
+    device_id: str
+    camera: object
+    connection_id: str
+
+    def status(self) -> CameraConnectionStatus:
+        return CameraConnectionStatus(
+            connected=True, device_id=self.device_id, connection_id=self.connection_id,
+            streaming=current_stream() is not None,
+        )
 
 
 def _check(code: int, operation: str) -> None:
@@ -156,33 +171,41 @@ def _release(camera, opened: bool) -> None:
         raise MvsCleanupError(f"MVS cleanup failed: {details}")
 
 
-def _live_device_id() -> str | None:
+def _destroy_pending_handle() -> None:
+    global _pending_destroy
+    if _pending_destroy is not None:
+        _release(_pending_destroy, opened=False)
+        _pending_destroy = None
+
+
+def _live_camera() -> _OpenCamera | None:
     """Check the open handle under _sdk_lock, never enumerate to infer a connection."""
     global _active_camera
     if _active_camera is None:
         return None
-    device_id, camera = _active_camera
-    if camera.MV_CC_IsDeviceConnected():
-        return device_id
+    if _active_camera.camera.MV_CC_IsDeviceConnected():
+        return _active_camera
     try:
-        _release(camera, opened=True)
+        _release(_active_camera.camera, opened=True)
     finally:
         _active_camera = None
     return None
 
 
-def connected_device_id() -> str | None:
+def connection_status() -> CameraConnectionStatus:
     with _sdk_lock:
-        device_id = _live_device_id()
-        if device_id is not None and _stream and not _stream.running:
+        active = _live_camera()
+        if active is None:
+            return CameraConnectionStatus(connected=False, device_id=None)
+        if _stream and not _stream.running:
             try:
-                _stop_grabbing_locked(_active_camera[1])
+                _stop_grabbing_locked(active.camera)
             except (OSError, RuntimeError) as exc:
                 logger.warning("Could not stop camera acquisition (%s).", exc)
-        return device_id
+        return active.status()
 
 
-def connect_device(device_id: str) -> None:
+def connect_device(device_id: str) -> CameraConnectionStatus:
     """Open one enumerated camera without starting acquisition."""
     global _active_camera
     with _sdk_lock:
@@ -190,14 +213,16 @@ def connect_device(device_id: str) -> None:
         if info is None:
             raise LookupError("Camera is no longer present in the latest scan")
 
-        active_id = _live_device_id()
-        if active_id is not None:
-            if active_id != device_id:
+        active = _live_camera()
+        if active is not None:
+            if active.device_id != device_id:
                 raise ValueError("Another camera is already connected")
-            return
+            return active.status()
 
+        _destroy_pending_handle()
         sdk = _get_sdk()
         camera = sdk.MvCamera()
+        connection_id = uuid4().hex
         _check(camera.MV_CC_CreateHandle(info), "MV_CC_CreateHandle")
         opened = False
         try:
@@ -218,7 +243,8 @@ def connect_device(device_id: str) -> None:
             except Exception as cleanup_error:
                 raise RuntimeError(f"{exc}; {cleanup_error}") from exc
             raise
-        _active_camera = device_id, camera
+        _active_camera = _OpenCamera(device_id, camera, connection_id)
+        return _active_camera.status()
 
 
 def _read_float(camera, sdk, key: str) -> float | None:
@@ -315,17 +341,18 @@ def _read_latest(camera, sdk, metrics: _CameraMetrics, first_read_done: Event | 
     )
 
 
-def set_streaming(device_id: str, enabled: bool) -> None:
+def set_streaming(device_id: str, enabled: bool) -> CameraConnectionStatus:
     global _grabbing, _stream
     with _sdk_lock:
-        if _live_device_id() != device_id or _active_camera is None:
+        active = _live_camera()
+        if active is None or active.device_id != device_id:
             raise ValueError("The requested camera is not connected")
-        _, camera = _active_camera
+        camera = active.camera
         if not enabled:
             _stop_grabbing_locked(camera)
-            return
+            return active.status()
         if current_stream() is not None:
-            return
+            return active.status()
         _stop_grabbing_locked(camera)
         sdk = _get_sdk()
         _check(camera.MV_CC_SetGrabStrategy(sdk.MV_GrabStrategy_LatestImagesOnly), "MV_CC_SetGrabStrategy")
@@ -343,6 +370,30 @@ def set_streaming(device_id: str, enabled: bool) -> None:
                 raise RuntimeError(f"{exc}; {cleanup_error}") from exc
             raise
         _stream = session
+        return active.status()
+
+
+def reboot_device(device_id: str, connection_id: str) -> None:
+    """Stop acquisition before resetting the camera that the operator confirmed."""
+    global _active_camera, _pending_destroy
+    with _sdk_lock:
+        active = _live_camera()
+        if active is None or active.device_id != device_id or active.connection_id != connection_id:
+            raise ValueError("The confirmed camera connection is no longer active")
+        camera = active.camera
+        _stop_grabbing_locked(camera)
+        _check(camera.MV_CC_SetCommandValue("DeviceReset"), "DeviceReset")
+        _active_camera = None
+        _pending_destroy = camera
+        try:
+            _check(camera.MV_CC_CloseDevice(), "MV_CC_CloseDevice")
+        except Exception as exc:
+            # An accepted reset can drop the link before CloseDevice returns.
+            logger.warning("DeviceReset accepted, camera close reported an error (%s).", exc)
+        try:
+            _destroy_pending_handle()
+        except MvsCleanupError as exc:
+            raise RebootCleanupError(f"DeviceReset accepted, {exc}") from exc
 
 
 def disconnect_device(device_id: str) -> None:
@@ -351,28 +402,30 @@ def disconnect_device(device_id: str) -> None:
     with _sdk_lock:
         if _active_camera is None:
             return
-        active_id, camera = _active_camera
-        if device_id != active_id:
+        if device_id != _active_camera.device_id:
             raise ValueError("Another camera is connected")
         try:
-            _release(camera, opened=True)
+            _release(_active_camera.camera, opened=True)
         finally:
             _active_camera = None
 
 
 def close_sdk() -> None:
-    global _sdk, _active_camera
+    global _sdk, _active_camera, _pending_destroy
     with _sdk_lock:
         errors = []
         try:
             if _active_camera is not None:
-                _, camera = _active_camera
                 try:
-                    _release(camera, opened=True)
+                    _release(_active_camera.camera, opened=True)
                 except Exception as exc:
                     errors.append(exc)
                 finally:
                     _active_camera = None
+            try:
+                _destroy_pending_handle()
+            except MvsCleanupError as exc:
+                errors.append(exc)
         finally:
             _device_info_by_id.clear()
             if _sdk is not None:
@@ -381,6 +434,7 @@ def close_sdk() -> None:
                 except Exception as exc:
                     errors.append(exc)
                 _sdk = None
+                _pending_destroy = None
         if errors:
             details = "; ".join(str(error) for error in errors)
             raise RuntimeError(f"MVS shutdown failed: {details}")

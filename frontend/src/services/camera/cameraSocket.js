@@ -1,11 +1,4 @@
-import { isCameraList, isDeviceId } from './cameraApi.js'
-
-// A disconnected camera cannot be streaming or have an active device ID.
-export function isConnectionStatus(status) {
-  return typeof status?.connected === 'boolean'
-    && typeof status.streaming === 'boolean'
-    && (status.connected ? isDeviceId(status.device_id) : !status.streaming && status.device_id === null)
-}
+import { isCameraList, isConnectionStatus } from './cameraApi.js'
 
 // Subscribe to device scans and camera state for the lifetime of App.vue.
 export function listenForCameraEvents(socket, applyDevices, applyConnectionStatus, clearConnectionStatus) {

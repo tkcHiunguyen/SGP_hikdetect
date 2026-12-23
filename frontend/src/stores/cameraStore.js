@@ -1,6 +1,6 @@
 import { defineStore } from 'pinia'
 import { computed, ref } from 'vue'
-import { connectDevice, disconnectDevice, isDeviceId, scanDevices, setCameraStreaming } from '../services/camera/cameraApi.js'
+import { connectDevice, disconnectDevice, isDeviceId, rebootCamera, scanDevices, setCameraStreaming } from '../services/camera/cameraApi.js'
 
 const SCAN_COOLDOWN_MS = 5000
 
@@ -22,14 +22,19 @@ export const useCameraStore = defineStore('camera', () => {
   const lastUpdatedAtUnixMs = ref(null)
   const connectingDeviceId = ref(null)
   const disconnectingDeviceId = ref(null)
+  const rebootingDeviceId = ref(null)
   const connectedDeviceId = ref(null)
+  const connectionId = ref(null)
   const streaming = ref(false)
   const streamAction = ref(null)
   const connectionRevision = ref(0)
-  const connectionBusy = computed(() => !!(connectingDeviceId.value || disconnectingDeviceId.value || streamAction.value))
+  const connectionBusy = computed(() => !!(
+    connectingDeviceId.value || disconnectingDeviceId.value || rebootingDeviceId.value || streamAction.value
+  ))
   const connectionState = computed(() => {
     if (connectingDeviceId.value) return 'connecting'
     if (disconnectingDeviceId.value) return 'disconnecting'
+    if (rebootingDeviceId.value) return 'rebooting'
     return connectedDeviceId.value ? 'connected' : 'disconnected'
   })
 
@@ -78,6 +83,7 @@ export const useCameraStore = defineStore('camera', () => {
     if (selectedDevice.value?.connectionOnly && selectedDevice.value.device_id !== status.device_id) selectDevice(-1)
     connectionRevision.value += 1
     connectedDeviceId.value = status.connected ? status.device_id : null
+    connectionId.value = status.connected ? status.connection_id : null
     streaming.value = status.connected && status.streaming === true
     updateConnectedSnapshot()
   }
@@ -166,11 +172,30 @@ export const useCameraStore = defineStore('camera', () => {
     }
   }
 
+  // Reboot Camera never follows a selection change or a newer connection.
+  async function requestDeviceReboot(deviceId, confirmedConnectionId) {
+    if (connectionBusy.value || !isDeviceId(deviceId) || deviceId !== connectedDeviceId.value
+      || !confirmedConnectionId || confirmedConnectionId !== connectionId.value) return
+    rebootingDeviceId.value = deviceId
+    const revisionAtStart = connectionRevision.value
+    try {
+      const result = await rebootCamera(deviceId, confirmedConnectionId)
+      if (connectionRevision.value === revisionAtStart) applyConnectionStatus(result)
+      return result
+    } catch (error) {
+      console.log('[Camera] POST /api/camera/reboot-device', error.message, error.body ?? error)
+      return null
+    } finally {
+      rebootingDeviceId.value = null
+    }
+  }
+
   return {
     devices, displayDevices, selectedDeviceIndex, scanning, scanCooldownUntilMs, lastUpdateSource, lastUpdatedAtUnixMs,
-    connectingDeviceId, disconnectingDeviceId, connectedDeviceId, streaming, streamAction, connectionBusy, connectionState,
-    selectedDevice, hasScanned,
-    requestDeviceScan, requestDeviceConnection, requestDeviceDisconnection, requestStreamToggle,
+    connectingDeviceId, disconnectingDeviceId, rebootingDeviceId, connectedDeviceId, streaming, streamAction,
+    connectionId, connectionBusy, connectionState,
+    selectedDevice, connectedDeviceSnapshot, hasScanned,
+    requestDeviceScan, requestDeviceConnection, requestDeviceDisconnection, requestDeviceReboot, requestStreamToggle,
     applyDevices, applyConnectionStatus, clearConnectionStatus, selectDevice,
   }
 })

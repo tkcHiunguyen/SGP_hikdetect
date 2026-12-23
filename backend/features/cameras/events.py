@@ -21,7 +21,7 @@ class CameraEventPublisher:
 
     def reset(self) -> None:
         self._last_devices: Counter[CameraSummary] | None = None
-        self._last_connection: tuple[str | None, bool] = (None, False)
+        self._last_connection = CameraConnectionStatus(connected=False, device_id=None)
 
     async def _emit(self, event, data, sid) -> bool:
         try:
@@ -43,11 +43,10 @@ class CameraEventPublisher:
 
     async def publish_connection(self, status: CameraConnectionStatus, sid: str | None = None) -> None:
         async with self._lock:
-            connection = (status.device_id, status.streaming)
-            changed = connection != self._last_connection
+            changed = status != self._last_connection
             if changed or sid is not None:
                 if await self._emit(CONNECTION_EVENT, status.model_dump(), None if changed else sid):
-                    self._last_connection = connection
+                    self._last_connection = status
 
 
 camera_events = CameraEventPublisher()

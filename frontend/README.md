@@ -42,6 +42,12 @@ Backend kiểm tra kết nối mỗi giây và phát `camera-connection` khi tr�
 
 Chuyển trang giữ nguyên Pinia. Mất Socket.IO sẽ xóa trạng thái kết nối và thẻ giữ riêng. Các dòng trong danh sách quét vẫn còn. Khi tải lại trang, Pinia khởi tạo lại và nhận trạng thái từ backend. Nếu lúc đó danh sách thiếu camera đang mở, chỉ có ID nên FE chưa dựng lại được thẻ. Có thể dùng [API ngắt kết nối](../backend/features/cameras/README.md#disconnect-device) với ID từ `GET /api/camera/connection-status`.
 
+## Control → Device
+
+**Reboot Camera** giữ `device_id` và `connection_id` của camera đang kết nối khi mở hộp xác nhận, kể cả khi chọn thẻ khác. Cancel, Esc hoặc đổi phiên kết nối sẽ hủy xác nhận. Backend từ chối phiên cũ trước khi dừng thu ảnh, kể cả khi mở lại cùng camera. Sau khi camera khởi động lại, dùng Link để kết nối lại và Start acquisition nếu muốn tiếp tục xem ảnh.
+
+Khi có lỗi, hộp thoại Reboot Camera hiển thị cảnh báo với nút OK. Khung Device chỉ chứa nút Reboot Camera. Cảnh báo phân biệt lệnh chưa được xác nhận với lệnh đã được nhận nhưng chưa giải phóng được handle. Mất kết nối vẫn giữ cảnh báo cho đến khi người dùng đóng hộp thoại hoặc mở phiên mới.
+
 ## Live stream
 
 Kết nối camera rồi bấm **Start acquisition**. `requestStreamToggle()` trong Pinia gửi ID của camera đang kết nối. Trạng thái `streaming` được đồng bộ qua `camera-connection`, kể cả khi tải lại trang.

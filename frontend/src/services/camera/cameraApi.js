@@ -22,6 +22,18 @@ export function isDeviceId(id) {
   return typeof id === 'string' && id.trim() !== '' && id.length <= 128
 }
 
+function isConnectionId(id) {
+  return typeof id === 'string' && /^[0-9a-f]{32}$/.test(id)
+}
+
+// HTTP and Socket.IO must agree on the session that owns a live camera.
+export function isConnectionStatus(status) {
+  return typeof status?.connected === 'boolean' && typeof status.streaming === 'boolean'
+    && (status.connected
+      ? isDeviceId(status.device_id) && isConnectionId(status.connection_id)
+      : !status.streaming && status.device_id === null && status.connection_id === null)
+}
+
 export function isCameraList(results) {
   return Array.isArray(results) && results.every(device =>
     isCamera(device) && (device.device_id == null || isDeviceId(device.device_id)))
@@ -54,19 +66,35 @@ export async function connectDevice(device) {
 
   const body = Object.fromEntries(CONNECT_FIELDS.map(field => [field, device[field]]))
   const result = await postJson('/api/camera/connect-device', body, AbortSignal.timeout(REQUEST_TIMEOUT_SECONDS * 1000))
-  if (result?.connected !== true || typeof result.streaming !== 'boolean'
+  if (!isConnectionStatus(result) || !result.connected
     || result.device_id !== body.device_id || typeof result.message !== 'string') {
     throw new SyntaxError('Invalid connection data')
   }
   return result
 }
 
-// Disconnect device. Require both the camera connection and acquisition to be closed.
-export async function disconnectDevice(deviceId) {
-  if (!isDeviceId(deviceId)) throw new SyntaxError('Invalid camera ID')
-  const result = await postJson('/api/camera/disconnect-device', { device_id: deviceId },
-    AbortSignal.timeout(REQUEST_TIMEOUT_SECONDS * 1000))
-  if (result?.connected !== false || result.streaming !== false || result.device_id !== null) {
+// Disconnect and Reboot must both release the device and end acquisition.
+export function disconnectDevice(deviceId) {
+  return postDeviceRelease('/api/camera/disconnect-device', { device_id: deviceId })
+}
+
+export async function rebootCamera(deviceId, connectionId) {
+  if (!isConnectionId(connectionId)) throw new SyntaxError('Invalid camera connection ID')
+  try {
+    return await postDeviceRelease('/api/camera/reboot-device', { device_id: deviceId, connection_id: connectionId })
+  } catch (error) {
+    // The command was accepted. Only the SDK handle still needs cleanup.
+    const status = error.body
+    if (error.status === 503 && status?.error?.code === 'REBOOT_CLEANUP_FAILED'
+      && isConnectionStatus(status) && !status.connected) return { ...status, cleanupFailed: true }
+    throw error
+  }
+}
+
+async function postDeviceRelease(path, body) {
+  if (!isDeviceId(body.device_id)) throw new SyntaxError('Invalid camera ID')
+  const result = await postJson(path, body, AbortSignal.timeout(REQUEST_TIMEOUT_SECONDS * 1000))
+  if (!isConnectionStatus(result) || result.connected) {
     throw new SyntaxError('Invalid disconnection data')
   }
   return result
@@ -78,7 +106,7 @@ export async function setCameraStreaming(deviceId, enabled) {
   const action = enabled ? 'start-stream' : 'stop-stream'
   const result = await postJson(`/api/camera/${action}`, { device_id: deviceId },
     AbortSignal.timeout(REQUEST_TIMEOUT_SECONDS * 1000))
-  if (result?.connected !== true || result.device_id !== deviceId || result.streaming !== enabled) {
+  if (!isConnectionStatus(result) || result.device_id !== deviceId || result.streaming !== enabled) {
     throw new SyntaxError('Invalid camera stream status')
   }
   return result
