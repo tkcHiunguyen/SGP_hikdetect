@@ -56,6 +56,8 @@ Nếu riêng kênh xem ảnh bị ngắt, FE thử mở lại tối đa 5 lần 
 
 **Save frame** tải ảnh đang hiển thị dưới dạng PNG, giữ nguyên kích thước và hướng camera. Zoom, kéo ảnh, xoay và lưới nền chỉ áp dụng cho giao diện. Tên file gồm thời điểm backend nhận ảnh (mili giây Unix) và số frame nếu có. Trình duyệt dùng cài đặt tải xuống hiện tại. Cửa sổ desktop mở hộp thoại chọn nơi lưu.
 
+**Show sharpness** đo độ nét trên toàn bộ ảnh gốc bằng phương sai Laplacian như ứng dụng Qt. Mỗi 150 ms, Web Worker nhận frame mới nhất nếu đã xử lý xong mẫu trước. **Current Score** là điểm của mẫu vừa đo. **Current Max** là điểm cao nhất trong các mẫu kể từ khi bật. Tắt Sharpness, ẩn ảnh hoặc mất phiên xem sẽ dừng đo và xóa cả hai điểm. Chức năng này không thay đổi thông số Sharpness của camera.
+
 **Stop acquisition** dừng thu ảnh và giữ camera kết nối. Popup **Stopping camera stream** hiện ngay khi bấm, kể cả khi đã ẩn ảnh. Popup chỉ đóng khi yêu cầu kết thúc và đã hiển thị ít nhất 1 giây.
 
 ## Gọi component UI

@@ -9,6 +9,7 @@ import { useViewportZoom } from './useViewportZoom.js'
 const hidden = ref(false)
 const crosshair = ref(false)
 const grid = ref(false)
+const sharpness = ref(false)
 const frameInfo = shallowRef(null)
 const viewport = useTemplateRef('viewport')
 const saving = ref(false)
@@ -49,6 +50,7 @@ async function handleCaptureFrame() {
         v-model:hidden="hidden"
         v-model:crosshair="crosshair"
         v-model:grid="grid"
+        v-model:sharpness="sharpness"
         :capture-disabled="!frameInfo || saving"
         :zoom="controls"
         @capture="handleCaptureFrame"
@@ -59,6 +61,7 @@ async function handleCaptureFrame() {
         ref="viewport"
         :crosshair="crosshair"
         :grid="grid"
+        :sharpness="sharpness"
         :hidden="hidden"
         :view="view"
         @frame="frameInfo = $event"

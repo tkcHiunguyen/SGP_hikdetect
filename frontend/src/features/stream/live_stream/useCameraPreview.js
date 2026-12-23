@@ -134,5 +134,5 @@ export function useCameraPreview(cameras, hidden, viewport, emit) {
     })
   }, { flush: 'post' })
 
-  return { deviceId, hasFrame, loading, stopping, captureFrame, getPixelReadout }
+  return { deviceId, frame: visibleFrame, hasFrame, loading, stopping, captureFrame, getPixelReadout }
 }

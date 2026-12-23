@@ -2,6 +2,7 @@
 import { computed, onMounted, onUnmounted, ref, shallowRef, useTemplateRef, watch } from 'vue'
 import { useCameraStore } from '@/stores/cameraStore.js'
 import { useCameraPreview } from '../useCameraPreview.js'
+import { useFrameSharpness } from '../useFrameSharpness.js'
 import fullscreenIcon from '@/assets/icons/material/fullscreen.svg'
 import AppButton from '@/components/ui/AppButton.vue'
 import AppDialog from '@/components/ui/AppDialog.vue'
@@ -9,10 +10,12 @@ import AppIcon from '@/components/ui/AppIcon.vue'
 import AppImageOverlay from '@/components/ui/AppImageOverlay.vue'
 import AppTooltip from '@/components/ui/AppTooltip.vue'
 import AppViewport from '@/components/ui/AppViewport.vue'
+import StreamSharpnessOverlay from './StreamSharpnessOverlay.vue'
 
 const props = defineProps({
   crosshair: Boolean,
   grid: Boolean,
+  sharpness: Boolean,
   hidden: Boolean,
   view: { type: Object, required: true },
 })
@@ -22,8 +25,12 @@ const viewport = useTemplateRef('viewport')
 const hidden = computed(() => props.hidden)
 const isFullscreen = ref(false)
 const fullscreenLabel = computed(() => isFullscreen.value ? 'Exit fullscreen' : 'Fullscreen display')
-const { deviceId, hasFrame, loading, stopping, captureFrame, getPixelReadout } = useCameraPreview(cameras, hidden, viewport, handlePreviewEvent)
+const { deviceId, frame, hasFrame, loading, stopping, captureFrame, getPixelReadout } =
+  useCameraPreview(cameras, hidden, viewport, handlePreviewEvent)
 defineExpose({ captureFrame })
+
+// Show sharpness uses camera pixels before viewport transforms and overlays.
+const { currentScore, maxScore } = useFrameSharpness(frame, computed(() => props.sharpness))
 
 // Show grid moves the same grid above the image, keeping the margins unchanged.
 const gridLayer = computed(() => props.grid && hasFrame.value ? 'overlay' : 'background')
@@ -173,6 +180,12 @@ async function handleFullscreen() {
     <template #[gridLayer]>
       <AppImageOverlay grid :grid-spacing="48" grid-color="var(--hk-viewport-grid)" />
     </template>
+    <StreamSharpnessOverlay
+      v-if="sharpness && hasFrame"
+      :current-score="currentScore"
+      :max-score="maxScore"
+      class="absolute end-2 top-2"
+    />
     <AppImageOverlay v-if="point && readout" :crosshair="point" :crosshair-label="readout" />
     <AppTooltip v-slot="{ descriptionId }" :text="fullscreenLabel" above class="absolute right-2 bottom-2">
       <AppButton

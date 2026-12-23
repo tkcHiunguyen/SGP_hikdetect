@@ -16,7 +16,7 @@ import histogram from '@/assets/icons/mvs/ic_histogram_normal.png'
 import oneClickAdjustment from '@/assets/icons/mvs/ic_oneclickadjustment_normal.png'
 import record from '@/assets/icons/mvs/record.png'
 import renderContinuously from '@/assets/icons/mvs/render_tool_run_continuously.png'
-import sharpness from '@/assets/icons/mvs/Sharpness.png'
+import sharpnessIcon from '@/assets/icons/mvs/Sharpness.png'
 import stop from '@/assets/icons/mvs/stop.png'
 import zoomIn from '@/assets/icons/mvs/ZoomIn.png'
 import zoomOut from '@/assets/icons/mvs/ZoomOut.png'
@@ -32,6 +32,7 @@ const cameras = useCameraStore()
 const hidden = defineModel('hidden', { type: Boolean, default: false })
 const crosshair = defineModel('crosshair', { type: Boolean, default: false })
 const grid = defineModel('grid', { type: Boolean, default: false })
+const sharpness = defineModel('sharpness', { type: Boolean, default: false })
 const viewDisabled = computed(() => props.zoom.disabled)
 
 // Zoom toolbar actions. useViewportZoom handles both button and viewport commands.
@@ -107,7 +108,11 @@ const toolGroups = reactive([
         alternate: { label: 'Hide grid', icon: gridNormal, motion: 'grid' },
       },
       { label: 'Show histogram', icon: histogram, motion: 'trace' },
-      { label: 'Show sharpness', icon: sharpness, motion: 'sharpen' },
+      // Show sharpness and Hide sharpness control local frame analysis.
+      {
+        active: sharpness, label: 'Show sharpness', icon: sharpnessIcon, motion: 'sharpen', disabled: viewDisabled,
+        alternate: { label: 'Hide sharpness', icon: sharpnessIcon, motion: 'sharpen' },
+      },
     ],
   },
   {
