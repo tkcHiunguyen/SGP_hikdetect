@@ -39,6 +39,77 @@ export function isCameraList(results) {
     isCamera(device) && (device.device_id == null || isDeviceId(device.device_id)))
 }
 
+// Image Quality accepts partial camera support and preserves the SDK's exact limits.
+function readParameter(parameter) {
+  const { value, min, max, step, writable } = parameter ?? {}
+  if (![value, min, max].every(Number.isFinite) || value < min || value > max
+    || (step != null && (!Number.isFinite(step) || step <= 0))) return null
+  return { value, min, max, step: step ?? null, writable: writable === true }
+}
+
+// Validate manual input and recheck queued edits against the latest SDK limits.
+export function isImageQualityValue({ min, max, step }, value) {
+  if (!Number.isFinite(value) || value < min || value > max) return false
+  if (step == null) return true
+  const steps = (value - min) / step
+  return Math.abs(steps - Math.round(steps)) < 1e-9
+}
+
+export async function getImageQuality(deviceId, connectionId, signal) {
+  if (!isDeviceId(deviceId) || !isConnectionId(connectionId)) throw new SyntaxError('Invalid camera session')
+  const query = new URLSearchParams({ device_id: deviceId, connection_id: connectionId })
+  const timeout = AbortSignal.timeout(REQUEST_TIMEOUT_SECONDS * 1000)
+  const requestSignal = signal ? AbortSignal.any([signal, timeout]) : timeout
+  const data = await getJson('/api/camera/image-quality?' + query, requestSignal)
+  return readImageQuality(data, deviceId, connectionId)
+}
+
+// Send one edited field and require a fresh SDK reading for that field.
+const QUALITY_PARAMETERS = { exposureUs: 'exposure_us', gainDb: 'gain_db', frameRate: 'frame_rate' }
+
+export async function setImageQuality(deviceId, connectionId, key, value) {
+  if (!isDeviceId(deviceId) || !isConnectionId(connectionId)
+    || !Object.hasOwn(QUALITY_PARAMETERS, key) || !Number.isFinite(value)) {
+    throw new SyntaxError('Invalid Image Quality update')
+  }
+  const data = await postJson('/api/camera/image-quality', {
+    device_id: deviceId, connection_id: connectionId, parameter: QUALITY_PARAMETERS[key], value,
+  }, AbortSignal.timeout(REQUEST_TIMEOUT_SECONDS * 1000))
+  const fields = readImageQuality(data, deviceId, connectionId)
+  if (!fields[key]) throw new SyntaxError('Missing Image Quality confirmation')
+  return fields
+}
+
+function readImageQuality(data, deviceId, connectionId) {
+  if (data?.device_id !== deviceId || data.connection_id !== connectionId
+    || !(data.auto_exposure === null || typeof data.auto_exposure === 'boolean')) {
+    throw new SyntaxError('Invalid Image Quality response')
+  }
+  const exposureUs = readParameter(data.exposure_us)
+  if (exposureUs && data.auto_exposure) exposureUs.writable = false
+  return { exposureUs, gainDb: readParameter(data.gain_db), frameRate: readParameter(data.frame_rate) }
+}
+
+// Persist the confirmed camera configuration in UserSet1 and select it at startup.
+export async function saveCameraUserSet({ deviceId, connectionId, streaming, expectedImageQuality }) {
+  const expected = Object.fromEntries(Object.entries(QUALITY_PARAMETERS)
+    .map(([key, name]) => [name, expectedImageQuality?.[key]]))
+  if (!isDeviceId(deviceId) || !isConnectionId(connectionId) || typeof streaming !== 'boolean'
+    || !Object.values(expected).some(Number.isFinite)
+    || Object.values(expected).some(value => value !== null && !Number.isFinite(value))) {
+    throw new SyntaxError('Invalid UserSet save request')
+  }
+  const data = await postJson('/api/camera/user-set-save', {
+    device_id: deviceId, connection_id: connectionId, streaming, expected_image_quality: expected,
+  }, AbortSignal.timeout(REQUEST_TIMEOUT_SECONDS * 1000))
+  if (!isConnectionStatus(data) || !data.connected || data.device_id !== deviceId
+    || data.connection_id !== connectionId || data.user_set !== 'UserSet1'
+    || typeof data.startup_set !== 'boolean' || (!streaming && data.streaming)) {
+    throw new SyntaxError('Invalid UserSet save response')
+  }
+  return data
+}
+
 // Refresh device list. Translate scan failures into messages for the camera store.
 export async function scanDevices() {
   const signal = AbortSignal.timeout(REQUEST_TIMEOUT_SECONDS * 1000)

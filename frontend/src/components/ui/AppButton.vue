@@ -115,6 +115,29 @@ const emit = defineEmits(['click'])
 .app-button[data-size] { min-height: var(--hk-compact-control-height); padding: 0 8px; font-size: 0.875rem; }
 .app-button[data-size='icon'] { width: var(--hk-compact-control-height); flex: 0 0 var(--hk-compact-control-height); padding: 0; }
 
+.app-button[data-variant='parameter'] {
+  min-height: var(--hk-parameter-height);
+  padding: 0 6px;
+  border-color: var(--hk-hairline);
+  background: var(--hk-panel-bg);
+  color: var(--hk-text);
+  font-size: .6875rem;
+  font-variant-numeric: tabular-nums;
+  outline-offset: 1px;
+}
+.app-button[data-variant='parameter'][data-size='icon'] {
+  width: var(--hk-parameter-height);
+  flex-basis: var(--hk-parameter-height);
+  padding: 0;
+  font-size: .875rem;
+}
+.app-button[data-variant='parameter']:enabled:is(:hover, :focus-visible) {
+  border-color: var(--hk-primary);
+  background: var(--hk-selected);
+  color: var(--hk-ink);
+}
+.app-button[data-variant='parameter']:enabled:active { background: var(--hk-green-light); color: var(--hk-black); }
+
 .app-button[data-variant='attached'] {
   flex-basis: var(--hk-list-card-size);
   align-self: stretch;

@@ -7,18 +7,24 @@ import time
 from collections import Counter
 from dataclasses import dataclass, replace
 from ipaddress import IPv4Address
+from pathlib import Path
 from threading import Event, Lock
 from uuid import uuid4
 
-from .errors import MvsCleanupError, RebootCleanupError
-from .schemas import CameraConnectionStatus, CameraSummary
+from .errors import CameraParameterError, MvsCleanupError, RebootCleanupError
+from .schemas import (
+    CameraConnectionStatus, CameraParameter, CameraSummary, ImageQualityResponse, ImageQualityUpdateRequest,
+    UserSetSaveRequest, UserSetSaveResponse,
+)
 from .stream_runtime import Frame, StreamRuntime
 
 logger = logging.getLogger("uvicorn.hik")
 IMAGE_BUFFER_TIMEOUT_MS = 150
 METRICS_INTERVAL_SECONDS = 1
+_PACKET_DIR = Path(__file__).resolve().parents[3] / "storage" / "gige"
 
 _sdk_lock = Lock()  # Serialize lifecycle changes. Acquisition owns its handle until stop() joins.
+_node_lock = Lock()  # Serialize GenICam access with the stream header, never buffer acquisition.
 _device_info_by_id = {}
 _active_camera = None  # ponytail: one open camera. Use a map by device_id for simultaneous streams.
 _pending_destroy = None  # A reset handle is never live again, even if DestroyHandle fails.
@@ -27,11 +33,99 @@ _grabbing = False  # Native acquisition may remain active after the worker stops
 _sdk = None
 
 
-@dataclass(frozen=True, slots=True)
+@dataclass(slots=True)
 class _OpenCamera:
     device_id: str
     camera: object
     connection_id: str
+    original_packet_size: int | None = None
+    optimal_packet_size: int | None = None
+    packet_restore_pending: bool = False
+
+    @property
+    def _packet_file(self) -> Path:
+        return _PACKET_DIR / (self.device_id.encode().hex() + ".txt")
+
+    def _read_packet_size(self) -> int | None:
+        node = _get_sdk().MVCC_INTVALUE_EX()
+        try:
+            _check(self.camera.MV_CC_GetIntValueEx("GevSCPSPacketSize", node), "Read GigE packet size")
+        except (OSError, RuntimeError) as exc:
+            logger.warning("GigE packet size unavailable (%s).", exc)
+            return None
+        return node.nCurValue if 0 < node.nCurValue <= 65535 else None
+
+    def _recover_packet_size(self) -> None:
+        """Recognize our temporary value across link loss or a backend restart."""
+        try:
+            record = self._packet_file.read_text(encoding="ascii")
+            original, temporary = map(int, record.split())
+            if not (0 < original <= 65535 and 0 < temporary <= 65535 and original != temporary):
+                raise ValueError("Invalid packet sizes")
+        except FileNotFoundError:
+            return
+        except ValueError as exc:
+            raise RuntimeError("Invalid GigE packet recovery record") from exc
+        if self.original_packet_size is None:
+            raise RuntimeError("Cannot verify pending GigE packet recovery")
+        if self.original_packet_size == temporary:
+            self.original_packet_size = original
+            self.packet_restore_pending = True
+        else:
+            # Already restored or changed externally. Do not overwrite another configuration.
+            self._packet_file.unlink(missing_ok=True)
+
+    def probe_packet_size(self) -> None:
+        self.original_packet_size = self._read_packet_size()
+        self._recover_packet_size()
+        if self.original_packet_size is None:
+            return
+        try:
+            size = self.camera.MV_CC_GetOptimalPacketSize()
+            # The SDK also returns unsigned error codes here.
+            if not 0 < size <= 65535:
+                raise RuntimeError(f"Invalid SDK packet size: 0x{size & 0xFFFFFFFF:08X}")
+            logger.info("GigE packet size: %d bytes, optimal: %d bytes.", self.original_packet_size, size)
+            if size != self.original_packet_size:
+                self.optimal_packet_size = size
+        except (OSError, RuntimeError) as exc:
+            logger.warning("Skipping GigE packet size optimization (%s).", exc)
+
+    def _set_packet_size(self, size: int) -> None:
+        _check(self.camera.MV_CC_SetIntValue("GevSCPSPacketSize", size), "Set GigE packet size")
+        if self._read_packet_size() != size:
+            raise RuntimeError(f"Camera did not confirm GigE packet size {size}")
+
+    def use_stream_packet_size(self) -> None:
+        if self.optimal_packet_size is None:
+            return
+        # Record the original before changing the device, never on the capture thread.
+        try:
+            _PACKET_DIR.mkdir(parents=True, exist_ok=True)
+            pending = self._packet_file.with_suffix(".tmp")
+            pending.write_text(f"{self.original_packet_size} {self.optimal_packet_size}", encoding="ascii")
+            pending.replace(self._packet_file)
+        except OSError as exc:
+            logger.warning("Skipping GigE optimization without a recovery record (%s).", exc)
+            return
+        self.packet_restore_pending = True
+        try:
+            self._set_packet_size(self.optimal_packet_size)
+        except (OSError, RuntimeError) as exc:
+            logger.warning("Skipping GigE packet size optimization (%s).", exc)
+            self.optimal_packet_size = None
+            self.restore_packet_size(check_first=True)
+
+    def has_pending_packet_recovery(self) -> bool:
+        return self.original_packet_size is None and self.device_id.startswith("GigE:") and self._packet_file.is_file()
+
+    def restore_packet_size(self, *, check_first: bool = False) -> None:
+        # Keep the original value pending until confirmed, especially before UserSetSave.
+        if self.packet_restore_pending:
+            if not check_first or self._read_packet_size() != self.original_packet_size:
+                self._set_packet_size(self.original_packet_size)
+            self._packet_file.unlink(missing_ok=True)
+            self.packet_restore_pending = False
 
     def status(self) -> CameraConnectionStatus:
         return CameraConnectionStatus(
@@ -134,25 +228,26 @@ def current_stream() -> StreamRuntime | None:
     return stream if stream and stream.running else None
 
 
-def _stop_grabbing_locked(camera) -> None:
+def _stop_grabbing_locked(active: _OpenCamera) -> None:
     global _grabbing, _stream
     if _stream is not None:
         _stream.stop()
         _stream = None
-    if not _grabbing:
-        return
-    result = int(camera.MV_CC_StopGrabbing()) & 0xFFFFFFFF
-    if result != _get_sdk().MV_E_CALLORDER:  # Already stopped after transport loss.
-        _check(result, "MV_CC_StopGrabbing")
-    _grabbing = False
+    if _grabbing:
+        result = int(active.camera.MV_CC_StopGrabbing()) & 0xFFFFFFFF
+        if result != _get_sdk().MV_E_CALLORDER:  # Already stopped after transport loss.
+            _check(result, "MV_CC_StopGrabbing")
+        _grabbing = False
+    active.restore_packet_size()
 
 
-def _release(camera, opened: bool) -> None:
+def _release(active: _OpenCamera, opened: bool) -> None:
     global _grabbing, _stream
+    camera = active.camera
     errors = []
     if opened:
         try:
-            _stop_grabbing_locked(camera)
+            _stop_grabbing_locked(active)
         except Exception as exc:
             errors.append(exc)
         finally:
@@ -186,7 +281,7 @@ def _live_camera() -> _OpenCamera | None:
     if _active_camera.camera.MV_CC_IsDeviceConnected():
         return _active_camera
     try:
-        _release(_active_camera.camera, opened=True)
+        _release(_active_camera, opened=True)
     finally:
         _active_camera = None
     return None
@@ -199,7 +294,7 @@ def connection_status() -> CameraConnectionStatus:
             return CameraConnectionStatus(connected=False, device_id=None)
         if _stream and not _stream.running:
             try:
-                _stop_grabbing_locked(active.camera)
+                _stop_grabbing_locked(active)
             except (OSError, RuntimeError) as exc:
                 logger.warning("Could not stop camera acquisition (%s).", exc)
         return active.status()
@@ -222,7 +317,7 @@ def connect_device(device_id: str) -> CameraConnectionStatus:
         _destroy_pending_handle()
         sdk = _get_sdk()
         camera = sdk.MvCamera()
-        connection_id = uuid4().hex
+        active = _OpenCamera(device_id, camera, uuid4().hex)
         _check(camera.MV_CC_CreateHandle(info), "MV_CC_CreateHandle")
         opened = False
         try:
@@ -231,23 +326,18 @@ def connect_device(device_id: str) -> CameraConnectionStatus:
             if not camera.MV_CC_IsDeviceConnected():
                 raise RuntimeError("MV_CC_IsDeviceConnected returned false")
             if info.nTLayerType == sdk.MV_GIGE_DEVICE:
-                size = camera.MV_CC_GetOptimalPacketSize()
-                # The SDK wrapper also returns unsigned error codes here.
-                if 0 < size <= 65535:
-                    logger.info("Optimal GigE packet size: %d bytes.", size)
-                else:
-                    logger.warning("GigE packet size unavailable (0x%08X).", size & 0xFFFFFFFF)
+                active.probe_packet_size()
         except Exception as exc:
             try:
-                _release(camera, opened)
+                _release(active, opened)
             except Exception as cleanup_error:
                 raise RuntimeError(f"{exc}; {cleanup_error}") from exc
             raise
-        _active_camera = _OpenCamera(device_id, camera, connection_id)
+        _active_camera = active
         return _active_camera.status()
 
 
-def _read_float(camera, sdk, key: str) -> float | None:
+def _read_float_node(camera, sdk, key: str):
     try:
         value = sdk.MVCC_FLOATVALUE()
         if camera.MV_CC_GetFloatValue(key, value):
@@ -255,7 +345,85 @@ def _read_float(camera, sdk, key: str) -> float | None:
     except (OSError, RuntimeError):
         return None
     current = value.fCurValue
-    return current if math.isfinite(current) and (key == "Gain" or current >= 0) else None
+    return value if math.isfinite(current) and (key == "Gain" or current >= 0) else None
+
+
+def _read_float(camera, sdk, key: str) -> float | None:
+    node = _read_float_node(camera, sdk, key)
+    return node.fCurValue if node is not None else None
+
+
+def _read_parameter(camera, sdk, key: str) -> CameraParameter | None:
+    node = _read_float_node(camera, sdk, key)
+    if node is None or not (math.isfinite(node.fMin) and math.isfinite(node.fMax)
+                            and node.fMin <= node.fCurValue <= node.fMax):
+        return None
+    access = sdk.MV_XML_AccessMode()
+    try:
+        writable = camera.MV_XML_GetNodeAccessMode(key, access) == 0 and access.value == sdk.AM_RW
+    except (OSError, RuntimeError):
+        writable = False
+    return CameraParameter(value=node.fCurValue, min=node.fMin, max=node.fMax, writable=writable)
+
+
+def _read_auto_exposure(camera, sdk) -> bool | None:
+    mode = sdk.MVCC_ENUMVALUE()
+    try:
+        if camera.MV_CC_GetEnumValue("ExposureAuto", mode):
+            return None
+    except (OSError, RuntimeError):
+        return None
+    return mode.nCurValue != sdk.MV_EXPOSURE_AUTO_MODE_OFF
+
+
+def _confirmed_camera(device_id: str, connection_id: str) -> _OpenCamera:
+    active = _live_camera()
+    if active is None or active.device_id != device_id or active.connection_id != connection_id:
+        raise ValueError("The confirmed camera connection is no longer active")
+    return active
+
+
+_QUALITY_NODES = {"exposure_us": "ExposureTime", "gain_db": "Gain", "frame_rate": "AcquisitionFrameRate"}
+
+
+def _read_image_quality(active: _OpenCamera, sdk) -> ImageQualityResponse:
+    fields = {name: _read_parameter(active.camera, sdk, key) for name, key in _QUALITY_NODES.items()}
+    if not any(fields.values()):
+        raise RuntimeError("No Image Quality nodes available")
+    return ImageQualityResponse(
+        device_id=active.device_id, connection_id=active.connection_id,
+        auto_exposure=_read_auto_exposure(active.camera, sdk), **fields,
+    )
+
+
+def image_quality(device_id: str, connection_id: str) -> ImageQualityResponse:
+    """Read settings once per request, independently of the per-frame header."""
+    with _sdk_lock:
+        active = _confirmed_camera(device_id, connection_id)
+        with _node_lock:
+            return _read_image_quality(active, _get_sdk())
+
+
+def set_image_quality(request: ImageQualityUpdateRequest) -> ImageQualityResponse:
+    """Validate and confirm one manual edit without changing acquisition or auto modes."""
+    with _sdk_lock:
+        active = _confirmed_camera(request.device_id, request.connection_id)
+        camera, sdk = active.camera, _get_sdk()
+        key = _QUALITY_NODES[request.parameter]
+        with _node_lock:
+            current = _read_parameter(camera, sdk, key)
+            if current is None:
+                raise RuntimeError(f"{key} unavailable")
+            if not current.writable or (key == "ExposureTime" and _read_auto_exposure(camera, sdk)):
+                raise ValueError(f"{key} is locked")
+            if not current.min <= request.value <= current.max:
+                raise CameraParameterError(f"{key} must be between {current.min:g} and {current.max:g}")
+            if request.value != current.value:
+                _check(camera.MV_CC_SetFloatValue(key, request.value), f"Set {key}")
+            result = _read_image_quality(active, sdk)
+            if getattr(result, request.parameter) is None:
+                raise RuntimeError(f"Could not confirm {key}")
+            return result
 
 
 @dataclass(slots=True)
@@ -278,9 +446,10 @@ class _CameraMetrics:
             self.received_fps = self.received_frames / elapsed
         self.sample_start_seconds = now
         self.received_frames = 0
-        self.fps = _read_float(camera, sdk, "ResultingFrameRate")
-        self.exposure_us = _read_float(camera, sdk, "ExposureTime")
-        self.gain_db = _read_float(camera, sdk, "Gain")
+        with _node_lock:
+            self.fps = _read_float(camera, sdk, "ResultingFrameRate")
+            self.exposure_us = _read_float(camera, sdk, "ExposureTime")
+            self.gain_db = _read_float(camera, sdk, "Gain")
 
 
 def _read_latest(camera, sdk, metrics: _CameraMetrics, first_read_done: Event | None = None) -> Frame | None:
@@ -341,50 +510,91 @@ def _read_latest(camera, sdk, metrics: _CameraMetrics, first_read_done: Event | 
     )
 
 
-def set_streaming(device_id: str, enabled: bool) -> CameraConnectionStatus:
+def _start_stream_locked(active: _OpenCamera) -> None:
     global _grabbing, _stream
+    if current_stream() is not None:
+        return
+    camera = active.camera
+    _stop_grabbing_locked(active)
+    sdk = _get_sdk()
+    _check(camera.MV_CC_SetGrabStrategy(sdk.MV_GrabStrategy_LatestImagesOnly), "MV_CC_SetGrabStrategy")
+    metrics = _CameraMetrics()
+    session = StreamRuntime(active.device_id, lambda ready: _read_latest(camera, sdk, metrics, ready))
+    active.use_stream_packet_size()
+    try:
+        _check(camera.MV_CC_StartGrabbing(), "MV_CC_StartGrabbing")
+        _grabbing = True
+        session.start()
+    except Exception as exc:
+        try:
+            session.stop()
+            _stop_grabbing_locked(active)
+        except Exception as cleanup_error:
+            raise RuntimeError(f"{exc}; {cleanup_error}") from exc
+        raise
+    _stream = session
+
+
+def set_streaming(device_id: str, enabled: bool) -> CameraConnectionStatus:
     with _sdk_lock:
         active = _live_camera()
         if active is None or active.device_id != device_id:
             raise ValueError("The requested camera is not connected")
-        camera = active.camera
         if not enabled:
-            _stop_grabbing_locked(camera)
-            return active.status()
-        if current_stream() is not None:
-            return active.status()
-        _stop_grabbing_locked(camera)
-        sdk = _get_sdk()
-        _check(camera.MV_CC_SetGrabStrategy(sdk.MV_GrabStrategy_LatestImagesOnly), "MV_CC_SetGrabStrategy")
-        metrics = _CameraMetrics()
-        session = StreamRuntime(device_id, lambda ready: _read_latest(camera, sdk, metrics, ready))
-        _check(camera.MV_CC_StartGrabbing(), "MV_CC_StartGrabbing")
-        _grabbing = True
-        try:
-            session.start()
-        except Exception as exc:
-            try:
-                session.stop()
-                _stop_grabbing_locked(camera)
-            except Exception as cleanup_error:
-                raise RuntimeError(f"{exc}; {cleanup_error}") from exc
-            raise
-        _stream = session
+            _stop_grabbing_locked(active)
+        else:
+            _start_stream_locked(active)
         return active.status()
+
+
+def save_user_set(request: UserSetSaveRequest) -> UserSetSaveResponse:
+    """Apply saves the current camera configuration once, then resumes the same session."""
+    with _sdk_lock:
+        active = _confirmed_camera(request.device_id, request.connection_id)
+        camera = active.camera
+        if request.streaming != (current_stream() is not None) or request.streaming != _grabbing:
+            raise ValueError("Camera acquisition state changed. Check the stream and confirm again.")
+        # The same camera can reappear via GenTL, which skips direct GigE recovery.
+        if active.has_pending_packet_recovery():
+            raise RuntimeError("GigE packet recovery requires a direct connection")
+        # Hold the same SDK lock through validation and save so another tab cannot edit in between.
+        with _node_lock:
+            quality = _read_image_quality(active, _get_sdk())
+        for name, expected in request.expected_image_quality:
+            node = getattr(quality, name)
+            if name == "exposure_us" and quality.auto_exposure:
+                continue  # Auto exposure varies between frames.
+            if (node.value if node else None) != expected:
+                raise ValueError("Image Quality changed. Review the new settings and confirm again.")
+        try:
+            _stop_grabbing_locked(active)
+            _check(camera.MV_CC_SetEnumValueByString("UserSetSelector", "UserSet1"), "Select UserSet1")
+            _check(camera.MV_CC_SetCommandValue("UserSetSave"), "UserSetSave")
+            try:
+                _check(camera.MV_CC_SetEnumValueByString("UserSetDefault", "UserSet1"), "Set UserSetDefault")
+                startup_set = True
+            except (OSError, RuntimeError) as exc:
+                logger.warning("UserSet1 saved, but startup selection was not confirmed (%s).", exc)
+                startup_set = False
+        finally:
+            if request.streaming and not _grabbing:
+                try:
+                    _start_stream_locked(active)
+                except (OSError, RuntimeError) as exc:
+                    logger.warning("Could not resume acquisition after Apply (%s).", exc)
+        return UserSetSaveResponse(**active.status().model_dump(), startup_set=startup_set)
 
 
 def reboot_device(device_id: str, connection_id: str) -> None:
     """Stop acquisition before resetting the camera that the operator confirmed."""
     global _active_camera, _pending_destroy
     with _sdk_lock:
-        active = _live_camera()
-        if active is None or active.device_id != device_id or active.connection_id != connection_id:
-            raise ValueError("The confirmed camera connection is no longer active")
+        active = _confirmed_camera(device_id, connection_id)
         camera = active.camera
-        _stop_grabbing_locked(camera)
+        _stop_grabbing_locked(active)
         _check(camera.MV_CC_SetCommandValue("DeviceReset"), "DeviceReset")
         _active_camera = None
-        _pending_destroy = camera
+        _pending_destroy = active
         try:
             _check(camera.MV_CC_CloseDevice(), "MV_CC_CloseDevice")
         except Exception as exc:
@@ -405,7 +615,7 @@ def disconnect_device(device_id: str) -> None:
         if device_id != _active_camera.device_id:
             raise ValueError("Another camera is connected")
         try:
-            _release(_active_camera.camera, opened=True)
+            _release(_active_camera, opened=True)
         finally:
             _active_camera = None
 
@@ -417,7 +627,7 @@ def close_sdk() -> None:
         try:
             if _active_camera is not None:
                 try:
-                    _release(_active_camera.camera, opened=True)
+                    _release(_active_camera, opened=True)
                 except Exception as exc:
                     errors.append(exc)
                 finally:

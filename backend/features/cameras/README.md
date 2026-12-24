@@ -26,6 +26,9 @@ của camera cho máy chủ đó. `service.py` chỉ gọi adapter đã được
 | --- | --- | --- | --- |
 | GET | `/api/camera/scan-devices` | `scan_camera_devices` | Available |
 | GET | `/api/camera/connection-status` | `get_camera_connection_status` | Available |
+| GET | `/api/camera/image-quality` | `get_camera_image_quality` | Available |
+| POST | `/api/camera/image-quality` | `update_camera_image_quality` | Available |
+| POST | `/api/camera/user-set-save` | `save_camera_user_set` | Available |
 | POST | `/api/camera/connect-device` | `connect_camera_device` | Available |
 | POST | `/api/camera/disconnect-device` | `disconnect_camera_device` | Available |
 | POST | `/api/camera/reboot-device` | `reboot_camera_device` | Available |
@@ -40,7 +43,7 @@ GET `/api/camera/scan-devices` and Socket.IO `camera-devices` return the same `d
 
 POST one complete object from the latest scan to `/api/camera/connect-device`. Include all 12 fields, even those with null values. The `device_id` must be a non-empty string. Omit the local Pinia fields `rowIndex` and `selectionKey`.
 
-The backend checks the submitted fields against the last successful scan and opens the cached SDK device without scanning again. Direct GigE cameras report the optimal packet size to the log. Connect does not change the packet size or start acquisition.
+The backend checks the submitted fields against the last successful scan and opens the cached SDK device without scanning again. For direct GigE, Connect reads `GevSCPSPacketSize` and probes `MV_CC_GetOptimalPacketSize()` once per connection. It does not change the packet size or start acquisition. USB3 and GenTL skip this probe.
 
 | HTTP | Result |
 | --- | --- |
@@ -81,9 +84,62 @@ If acquisition cannot stop or the command fails, HTTP 503 means the reboot is un
 | Streaming | `{"connected":true,"device_id":"GigE:mac:02:AB:CD:EF:00:01","connection_id":"e9273b11aa5b4a90becb16b752442bac","streaming":true}` |
 | Disconnected | `{"connected":false,"device_id":null,"connection_id":null,"streaming":false}` |
 
+## Image Quality
+
+`GET /api/camera/image-quality?device_id=<ID đã mã hóa URL>&connection_id=<ID phiên>` đọc một lần từ camera đang mở. Lấy cả hai ID từ cùng một trạng thái kết nối. Có thể đọc trước hoặc trong khi stream. Yêu cầu không quét, mở lại camera, đổi cấu hình hay điều khiển thu ảnh.
+
+HTTP 200 trả về `device_id`, `connection_id`, `auto_exposure` và ba trường bên dưới. Client chỉ nhận kết quả nếu cả hai ID vẫn khớp. Phản hồi có `Cache-Control: no-store`.
+
+| Trường | Node MVS | Đơn vị |
+| --- | --- | --- |
+| `exposure_us` | `ExposureTime` | µs |
+| `gain_db` | `Gain` | dB |
+| `frame_rate` | `AcquisitionFrameRate` | fps cài đặt, độc lập với `ResultingFrameRate` trên header |
+
+Mỗi trường có `value`, `min`, `max` lấy nguyên từ `MV_CC_GetFloatValue`. `step` là `null` vì `MVCC_FLOATVALUE` không cung cấp bước tăng. `writable` chỉ đúng khi `MV_XML_GetNodeAccessMode` trả về `AM_RW`. Khi không xác nhận được quyền ghi, client vẫn có thể hiển thị số ở chế độ chỉ đọc. `auto_exposure` phản ánh `ExposureAuto` của camera, bằng `null` nếu không đọc được. Khi tự động phơi sáng đang bật, khóa ô Exposure.
+
+Nếu một trường lỗi hoặc nằm ngoài giới hạn, trường đó là `null` và các trường còn lại vẫn sử dụng được. HTTP 503 khi không đọc được cả ba trường hoặc SDK gặp lỗi kết nối. HTTP 409 khi camera chưa kết nối hoặc phiên đã thay đổi. HTTP 422 khi thiếu ID hoặc ID sai định dạng.
+
+`POST /api/camera/image-quality` ghi một thông số cho phiên đang mở. Ví dụ với Exposure 500 µs
+
+```json
+{"device_id":"GigE:mac:02:AB:CD:EF:00:01","connection_id":"e9273b11aa5b4a90becb16b752442bac","parameter":"exposure_us","value":500}
+```
+
+`parameter` nhận một trong ba tên trường ở bảng trên. Backend kiểm tra lại phiên, quyền ghi và giới hạn trước khi gọi `MV_CC_SetFloatValue`. Nếu giá trị đã khớp thì bỏ qua thao tác ghi. Không tự đổi chế độ tự động, bật/tắt thu ảnh hoặc lưu UserSet. HTTP 200 trả cùng cấu trúc với GET sau khi đọc lại camera.
+
+HTTP 409 khi phiên hết hiệu lực, thông số chỉ đọc hoặc Exposure đang tự động. HTTP 422 khi dữ liệu sai hoặc vượt giới hạn. HTTP 503 khi SDK lỗi hoặc không đọc lại được thông số vừa ghi. Nếu mất phản hồi, dùng GET để xác minh trước khi quyết định ghi lại.
+
+## Apply và UserSet1
+
+Sau khi người dùng xác nhận ghi đè, gửi `POST /api/camera/user-set-save` với phiên, trạng thái thu ảnh và các giá trị SDK đã xác nhận lúc mở hộp thoại. Trường `expected_image_quality` bắt buộc có đủ ba khóa. Dùng `null` cho thông số không đọc được và giữ số gốc trước khi làm tròn.
+
+```json
+{
+  "device_id": "GigE:mac:02:AB:CD:EF:00:01",
+  "connection_id": "e9273b11aa5b4a90becb16b752442bac",
+  "streaming": true,
+  "expected_image_quality": {"exposure_us": 500, "gain_db": 23.981199264526367, "frame_rate": 60}
+}
+```
+
+Backend đọc lại thông số dưới cùng khóa SDK với thao tác lưu. Nếu giá trị đã thay đổi, backend trả 409 trước khi dừng thu ảnh hoặc ghi UserSet. Bỏ qua biến động Exposure khi camera đang tự động phơi sáng.
+
+Backend giữ nguyên kết nối, tạm dừng thu ảnh nếu đang chạy, chọn `UserSetSelector=UserSet1`, gọi `UserSetSave` một lần rồi đặt `UserSetDefault=UserSet1`. Lệnh lưu các thông số camera hỗ trợ trong UserSet, kể cả ngoài ba ô Image Quality. Không chuyển sang preset khác khi lỗi. Sau khi SDK xác nhận dừng, backend vẫn thử bật lại thu ảnh nếu khôi phục gói GigE, lưu hoặc chọn cấu hình khởi động bị lỗi. Camera đang dừng vẫn dừng.
+
+Nếu đã tối ưu kích thước gói GigE, backend phải khôi phục và đọc lại đúng giá trị ban đầu trước khi lưu. Nếu chưa xác nhận được, backend trả HTTP 503 và không gọi `UserSetSave`. Khi thu ảnh trở lại, backend áp dụng lại kích thước tối ưu của phiên.
+
+HTTP 200 xác nhận đã lưu `user_set="UserSet1"`. Phản hồi gồm trạng thái kết nối cuối cùng và `startup_set` cho biết SDK có xác nhận chọn UserSet1 khi bật nguồn hay không. Kiểm tra riêng `streaming` để biết thu ảnh đã bật lại chưa.
+
+HTTP 409 khi phiên, trạng thái thu ảnh hoặc thông số đã đổi. Đọc lại dữ liệu và yêu cầu người dùng xác nhận lại. HTTP 422 khi dữ liệu sai. HTTP 503 khi chưa xác nhận được việc lưu. Nếu lỗi hoặc mất phản hồi, kiểm tra camera trước khi quyết định lưu lại.
+
 ## Live stream
 
 Gửi `{"device_id":"GigE:mac:02:AB:CD:EF:00:01"}` tới `POST /api/camera/start-stream` hoặc `POST /api/camera/stop-stream`. Cả hai trả về trạng thái kết nối ở trên. ID khác camera đang mở hoặc chưa kết nối trả 409. Stop giữ kết nối. Khi ngắt camera, backend dừng luồng đọc trước khi đóng và hủy handle.
+
+Với GigE trực tiếp, Start chỉ ghi và xác minh `GevSCPSPacketSize` khi SDK đề xuất giá trị hợp lệ khác giá trị gốc. Nếu dò hoặc ghi thất bại, backend ghi cảnh báo và giữ kích thước gốc khi xác nhận được. Stop, ngắt kết nối và lỗi khởi động đều khôi phục kích thước gốc sau khi SDK dừng thu ảnh. Không có thao tác đọc hoặc ghi kích thước gói trên từng frame.
+
+Trước khi đổi kích thước gói, backend lưu cặp giá trị gốc và tạm theo ID camera trong `storage/gige/`. Nếu không ghi được bản khôi phục, Start giữ kích thước hiện tại. Nếu mất kết nối hoặc khởi động lại backend, Connect nhận diện giá trị tạm còn sót lại. Lần Start, Stop, Apply hoặc ngắt kết nối tiếp theo khôi phục và xác minh giá trị gốc trước khi xóa bản ghi. Nếu camera đã đổi sang giá trị khác bên ngoài ứng dụng, backend giữ nguyên cấu hình mới.
 
 Start chờ lần đọc ảnh đầu tiên. Nếu có ảnh, backend xác nhận Start sau khi sao chép ảnh và trả buffer cho SDK, trước khi đọc các thông số tùy chọn. Frame đầu tiên được gửi kèm thông số sau khi đọc xong. SDK chưa có ảnh vẫn là kết quả hợp lệ. Nếu lần đọc ảnh đầu lỗi hoặc quá hạn, Start trả 503. Khi luồng đọc đã dừng, `streaming` chuyển về `false` kể cả khi SDK báo lỗi Stop (503). Backend phải dừng được phiên thu của SDK trước khi cho phép Start lần nữa.
 

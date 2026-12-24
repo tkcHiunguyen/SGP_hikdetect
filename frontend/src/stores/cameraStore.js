@@ -1,6 +1,9 @@
 import { defineStore } from 'pinia'
-import { computed, ref } from 'vue'
-import { connectDevice, disconnectDevice, isDeviceId, rebootCamera, scanDevices, setCameraStreaming } from '../services/camera/cameraApi.js'
+import { computed, reactive, ref } from 'vue'
+import {
+  connectDevice, disconnectDevice, getImageQuality, isDeviceId, isImageQualityValue, rebootCamera,
+  saveCameraUserSet, scanDevices, setCameraStreaming, setImageQuality,
+} from '../services/camera/cameraApi.js'
 
 const SCAN_COOLDOWN_MS = 5000
 
@@ -23,14 +26,24 @@ export const useCameraStore = defineStore('camera', () => {
   const connectingDeviceId = ref(null)
   const disconnectingDeviceId = ref(null)
   const rebootingDeviceId = ref(null)
+  const savingUserSet = ref(false)
   const connectedDeviceId = ref(null)
   const connectionId = ref(null)
+  const imageQuality = ref({})
+  const imageQualityDrafts = reactive({})
+  const imageQualityPending = ref({})
+  let qualityWrites = Promise.resolve()
+  const imageQualityRead = ref(null)
+  const imageQualityLoading = computed(() => imageQualityRead.value !== null)
   const streaming = ref(false)
   const streamAction = ref(null)
   const connectionRevision = ref(0)
   const connectionBusy = computed(() => !!(
-    connectingDeviceId.value || disconnectingDeviceId.value || rebootingDeviceId.value || streamAction.value
+    connectingDeviceId.value || disconnectingDeviceId.value || rebootingDeviceId.value || savingUserSet.value || streamAction.value
   ))
+  // Keep Start, Stop and Apply from discarding edits, including the +/- debounce.
+  const canToggleStream = computed(() => !!connectedDeviceId.value && !connectionBusy.value
+    && !Object.keys(imageQualityDrafts).length && !Object.values(imageQualityPending.value).some(Boolean))
   const connectionState = computed(() => {
     if (connectingDeviceId.value) return 'connecting'
     if (disconnectingDeviceId.value) return 'disconnecting'
@@ -46,6 +59,58 @@ export const useCameraStore = defineStore('camera', () => {
   })
   const selectedDevice = computed(() => displayDevices.value[selectedDeviceIndex.value] ?? null)
   const hasScanned = computed(() => lastUpdatedAtUnixMs.value !== null)
+
+  // Image Quality reads belong to one connection and acquisition state.
+  function cancelImageQualityRead() {
+    imageQualityRead.value?.abort()
+    imageQualityRead.value = null
+  }
+
+  async function requestImageQuality() {
+    if (!connectedDeviceId.value || !connectionId.value || imageQualityLoading.value) return
+    const read = new AbortController()
+    imageQualityRead.value = read
+    try {
+      const fields = await getImageQuality(connectedDeviceId.value, connectionId.value, read.signal)
+      if (!read.signal.aborted) imageQuality.value = fields
+    } catch (error) {
+      if (read.signal.aborted) return
+      imageQuality.value = {}
+      console.log('[Camera] GET /api/camera/image-quality', error.message)
+    } finally {
+      if (!read.signal.aborted) imageQualityRead.value = null
+    }
+  }
+
+  // Serialize manual edits because every response contains all three camera settings.
+  function requestImageQualityChange(key, value) {
+    const pending = imageQualityPending.value
+    const setting = imageQuality.value[key]
+    if (!connectionId.value || connectionBusy.value || imageQualityLoading.value || pending[key]
+      || !setting?.writable || value === setting.value || !isImageQualityValue(setting, value)) return
+    pending[key] = true
+    qualityWrites = qualityWrites.then(async () => {
+      if (pending !== imageQualityPending.value) return
+      try {
+        const current = imageQuality.value[key]
+        if (connectionBusy.value || !current?.writable || !isImageQualityValue(current, value)) return false
+        if (current.value === value) return true
+        const updated = await setImageQuality(connectedDeviceId.value, connectionId.value, key, value)
+        if (pending !== imageQualityPending.value) return
+        cancelImageQualityRead()
+        imageQuality.value = updated
+        return true
+      } catch (error) {
+        if (pending !== imageQualityPending.value) return
+        console.log('[Camera] POST /api/camera/image-quality', error.message)
+        await requestImageQuality()
+        return false
+      } finally {
+        delete pending[key]
+      }
+    })
+    return qualityWrites
+  }
 
   // Device List selection controls the Device Information panel.
   function selectDevice(index) {
@@ -82,9 +147,19 @@ export const useCameraStore = defineStore('camera', () => {
   function applyConnectionStatus(status) {
     if (selectedDevice.value?.connectionOnly && selectedDevice.value.device_id !== status.device_id) selectDevice(-1)
     connectionRevision.value += 1
-    connectedDeviceId.value = status.connected ? status.device_id : null
-    connectionId.value = status.connected ? status.connection_id : null
-    streaming.value = status.connected && status.streaming === true
+    const nextDeviceId = status.connected ? status.device_id : null
+    const nextConnectionId = status.connected ? status.connection_id : null
+    const nextStreaming = status.connected && status.streaming === true
+    const changedSession = connectedDeviceId.value !== nextDeviceId || connectionId.value !== nextConnectionId
+    if (changedSession || streaming.value !== nextStreaming) {
+      cancelImageQualityRead()
+      qualityWrites = Promise.resolve()
+      imageQualityPending.value = {}
+    }
+    if (changedSession) imageQuality.value = {}
+    connectedDeviceId.value = nextDeviceId
+    connectionId.value = nextConnectionId
+    streaming.value = nextStreaming
     updateConnectedSnapshot()
   }
 
@@ -138,8 +213,8 @@ export const useCameraStore = defineStore('camera', () => {
 
   // Start acquisition and Stop acquisition target the connected camera.
   async function requestStreamToggle() {
+    if (!canToggleStream.value) return
     const deviceId = connectedDeviceId.value
-    if (!deviceId || connectionBusy.value) return
     const revisionAtStart = connectionRevision.value
     const start = !streaming.value
     streamAction.value = start ? 'starting' : 'stopping'
@@ -190,12 +265,40 @@ export const useCameraStore = defineStore('camera', () => {
     }
   }
 
+  const canSaveUserSet = computed(() => canToggleStream.value && !!connectionId.value && !imageQualityLoading.value
+    && Object.values(imageQuality.value).some(Boolean))
+
+  // Save only the confirmed session. Never retry a flash write automatically.
+  async function requestUserSetSave(target) {
+    if (!canSaveUserSet.value || target?.deviceId !== connectedDeviceId.value
+      || target.connectionId !== connectionId.value || target.streaming !== streaming.value) return null
+    const revisionAtStart = connectionRevision.value
+    savingUserSet.value = true
+    try {
+      const result = await saveCameraUserSet(target)
+      if (connectionRevision.value === revisionAtStart) applyConnectionStatus(result)
+      return result
+    } catch (error) {
+      if (error.status === 409 && connectionId.value === target.connectionId) {
+        await requestImageQuality()
+        return { conflict: true }
+      }
+      console.log('[Camera] POST /api/camera/user-set-save', error.message, error.body ?? error)
+      return null
+    } finally {
+      savingUserSet.value = false
+    }
+  }
+
   return {
     devices, displayDevices, selectedDeviceIndex, scanning, scanCooldownUntilMs, lastUpdateSource, lastUpdatedAtUnixMs,
     connectingDeviceId, disconnectingDeviceId, rebootingDeviceId, connectedDeviceId, streaming, streamAction,
-    connectionId, connectionBusy, connectionState,
+    connectionId, connectionBusy, connectionState, canToggleStream,
+    imageQuality, imageQualityDrafts, imageQualityLoading, imageQualityPending,
     selectedDevice, connectedDeviceSnapshot, hasScanned,
     requestDeviceScan, requestDeviceConnection, requestDeviceDisconnection, requestDeviceReboot, requestStreamToggle,
+    canSaveUserSet, savingUserSet, requestUserSetSave,
     applyDevices, applyConnectionStatus, clearConnectionStatus, selectDevice,
+    requestImageQuality, requestImageQualityChange, cancelImageQualityRead,
   }
 })

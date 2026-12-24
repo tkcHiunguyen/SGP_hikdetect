@@ -7,7 +7,10 @@ from dataclasses import asdict
 from . import mvs
 from .events import CameraEventPublisher, camera_events
 from .errors import CameraConflictError, CameraNotFoundError
-from .schemas import CameraConnectionStatus, CameraSummary, ConnectDeviceRequest
+from .schemas import (
+    CameraConnectionStatus, CameraSummary, ConnectDeviceRequest, ImageQualityResponse, ImageQualityUpdateRequest,
+    UserSetSaveRequest, UserSetSaveResponse,
+)
 from .stream_runtime import StreamRuntime
 
 logger = logging.getLogger("uvicorn.hik")
@@ -31,9 +34,10 @@ class CameraService:
     def current_devices(self) -> list[CameraSummary] | None:
         return self._devices.copy() if self._devices is not None else None
 
-    @staticmethod
-    def current_stream() -> StreamRuntime | None:
-        return mvs.current_stream()
+    async def current_stream(self) -> StreamRuntime | None:
+        # A preview reconnecting during Apply must wait for acquisition to resume.
+        async with self._device_lock:
+            return mvs.current_stream()
 
     async def _publish_connection(self, status: CameraConnectionStatus) -> CameraConnectionStatus:
         await self._events.publish_connection(status)
@@ -42,6 +46,20 @@ class CameraService:
     async def connection_status(self) -> CameraConnectionStatus:
         async with self._device_lock:
             return await asyncio.to_thread(mvs.connection_status)
+
+    async def image_quality(self, device_id: str, connection_id: str) -> ImageQualityResponse:
+        async with self._device_lock:
+            try:
+                return await asyncio.to_thread(mvs.image_quality, device_id, connection_id)
+            except ValueError as exc:
+                raise CameraConflictError(str(exc)) from exc
+
+    async def update_image_quality(self, request: ImageQualityUpdateRequest) -> ImageQualityResponse:
+        async with self._device_lock:
+            try:
+                return await asyncio.to_thread(mvs.set_image_quality, request)
+            except ValueError as exc:
+                raise CameraConflictError(str(exc)) from exc
 
     async def refresh_connection_status(self) -> CameraConnectionStatus:
         async with self._device_lock:
@@ -94,6 +112,19 @@ class CameraService:
                 await self._publish_after_error()
                 raise
             return await self._publish_connection(CameraConnectionStatus(connected=False, device_id=None))
+
+    async def save_user_set(self, request: UserSetSaveRequest) -> UserSetSaveResponse:
+        async with self._device_lock:
+            try:
+                result = await asyncio.to_thread(mvs.save_user_set, request)
+            except ValueError as exc:
+                raise CameraConflictError(str(exc)) from exc
+            except (OSError, RuntimeError):
+                await self._publish_after_error()
+                raise
+            if request.streaming and not result.streaming:
+                await self._publish_after_error()
+            return result
 
     async def disconnect_device(self, device_id: str) -> CameraConnectionStatus:
         async with self._device_lock:

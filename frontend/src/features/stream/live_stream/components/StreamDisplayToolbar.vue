@@ -79,7 +79,7 @@ const toolGroups = reactive([
       // Start acquisition and Stop acquisition change the camera's streaming state.
       {
         active: computed(() => cameras.streaming),
-        disabled: computed(() => !cameras.connectedDeviceId || cameras.connectionBusy),
+        disabled: computed(() => !cameras.canToggleStream),
         run: cameras.requestStreamToggle,
         label: 'Start acquisition', icon: renderContinuously, motion: 'play',
         alternate: { label: 'Stop acquisition', icon: stop, motion: 'stop' },

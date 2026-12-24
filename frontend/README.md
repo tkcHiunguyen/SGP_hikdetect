@@ -5,7 +5,7 @@ Frontend Vue 3, Vite và Tailwind CSS cho bản thử HIK Detect.
 ## Cấu trúc
 
 - `src/App.vue` dùng khung chung `layouts/DesktopLayout.vue` để hiển thị các trang trong `src/pages/` và duy trì một kết nối Socket.IO suốt phiên.
-- `src/features/<trang>/<tính-năng>/` gom tính năng theo trang. `StreamPage.vue` ghép ba khối trong `features/stream/`. `device_management/` chứa danh sách, thông tin thiết bị, `useDeviceScan.js` và `useDeviceConnection.js`. `live_stream/` và `camera_settings/` hiện chứa khung xem ảnh và bảng điều khiển.
+- `src/features/<trang>/<tính-năng>/` gom tính năng theo trang. `StreamPage.vue` ghép ba khối trong `features/stream/`. `device_management/` chứa danh sách, thông tin thiết bị, `useDeviceScan.js` và `useDeviceConnection.js`. `live_stream/` và `camera_settings/` hiện chứa khung xem ảnh và bảng điều khiển. `shared/` chứa helper dùng chung trong trang Stream như `useGainDisplay.js`.
 - `src/stores/` chứa các store Pinia cho camera và bốn trang. `useCameraStore()` cung cấp `devices` và `selectedDevice` cho các trang. `useStreamStore()` giữ trạng thái sidebar khi chuyển trang.
 - Trong `src/services/camera/`, `cameraApi.js` gửi yêu cầu HTTP để quét, kết nối, ngắt kết nối và điều khiển stream. `cameraSocket.js` nhận danh sách và trạng thái qua Socket.IO. `cameraStreamSocket.js` nhận ảnh qua WebSocket.
 - `src/components/ui/` chứa các component UI dùng chung. Xem [danh sách component và trạng thái duyệt](ui-components.csv) để lọc theo trạng thái và kiểm tra nơi import trước khi dọn mã.
@@ -48,6 +48,24 @@ Chuyển trang giữ nguyên Pinia. Mất Socket.IO sẽ xóa trạng thái kế
 
 Khi có lỗi, hộp thoại Reboot Camera hiển thị cảnh báo với nút OK. Khung Device chỉ chứa nút Reboot Camera. Cảnh báo phân biệt lệnh chưa được xác nhận với lệnh đã được nhận nhưng chưa giải phóng được handle. Mất kết nối vẫn giữ cảnh báo cho đến khi người dùng đóng hộp thoại hoặc mở phiên mới.
 
+## Control → Image Quality
+
+Trang Stream đọc [Image Quality](../backend/features/cameras/README.md#image-quality) khi mở trang có camera kết nối, khi đổi phiên và khi bắt đầu hoặc dừng thu ảnh. Mỗi lần đọc dùng `device_id` và `connection_id` của phiên đang mở. Đổi thẻ đang chọn không gọi API. Khi rời trang hoặc đổi phiên, FE hủy yêu cầu cũ.
+
+Khi camera đã kết nối và chưa thu ảnh, header và slider dùng chung Exposure và Gain từ lần đọc này. Khi thu ảnh, header dùng thông số của frame đang hiển thị. Frame Rate trên slider là mức cài đặt `AcquisitionFrameRate`. FPS trên header lấy từ `ResultingFrameRate` và hiện `--` khi chưa có frame.
+
+Thanh kéo dùng dải thao tác của Qt, giới hạn thêm theo từng camera. Exposure từ 50 đến 10.000 µs, Gain từ 0 đến 24 dB và Frame Rate từ 1 đến 100 fps. Nếu giá trị đang dùng nằm ngoài dải kéo, núm dừng ở đầu gần nhất và ô số vẫn hiển thị giá trị từ camera. Nếu hai dải không giao nhau, thanh kéo bị khóa.
+
+Ô số giữ giới hạn từ SDK. Nếu `step` là `null`, ô số hiển thị tối đa hai chữ số thập phân khi làm tròn vẫn nằm trong giới hạn. Với Gain liên tục có mức tối đa từ 23,95 đến dưới 24 dB, ô số và header hiện 24 dB ở mức tối đa. Khi chọn 24, FE gửi đúng giới hạn camera. Các preset khác ngoài dải bị khóa. Nút ± và phím mũi tên dùng bước 50 µs, 0,1 dB và 1 fps.
+
+Kéo thanh trượt chỉ cập nhật bản nháp. Khi thả, chọn preset, nhấn Enter hoặc rời ô số đã sửa, FE gửi một `POST /api/camera/image-quality` cho thông số vừa đổi. Các lần bấm ± được gộp trong 280 ms, riêng theo từng thông số. Rời trang hoặc đổi phiên hủy bộ hẹn giờ. Kết nối và bật/tắt thu ảnh chỉ đọc dữ liệu.
+
+Trong khi chờ xác nhận, FE khóa thông số đang gửi. Start, Stop và Apply chờ cả bản nháp, khoảng gộp thao tác ± và các lệnh đang xếp hàng. Pinia kiểm tra lại giới hạn và bước tăng trước khi gửi từng lệnh rồi cập nhật theo số camera đọc lại, kể cả khi thiết bị làm tròn. Nếu không xác nhận được, FE đọc lại một lần và báo lỗi, không tự gửi lại lệnh ghi. Ô số và slider cùng tính bước từ số gốc, kể cả khi Gain hiển thị 24 dB.
+
+**Apply** mở hộp xác nhận ghi đè [UserSet1](../backend/features/cameras/README.md#apply-và-userset1) bằng cấu hình hiện tại của camera và dùng bộ này khi bật nguồn. **Save** gửi một `POST /api/camera/user-set-save` kèm ba giá trị gốc lúc mở hộp thoại. Nếu có xung đột (409), FE đọc lại thông số và yêu cầu kiểm tra trước khi bấm Apply lần nữa. Cancel, Esc, đóng hộp thoại hoặc đổi phiên hay trạng thái thu ảnh trước khi xác nhận đều hủy thao tác.
+
+Nếu đang stream, backend tạm dừng rồi bật lại thu ảnh trong cùng kết nối. FE chỉ mở lại kênh xem. Hộp kết quả báo riêng khi đã lưu nhưng chưa xác nhận được cấu hình khởi động hoặc stream chưa bật lại. FE không tự gửi lại lệnh lưu.
+
 ## Live stream
 
 Kết nối camera rồi bấm **Start acquisition**. `requestStreamToggle()` trong Pinia gửi ID của camera đang kết nối. Trạng thái `streaming` được đồng bộ qua `camera-connection`, kể cả khi tải lại trang.
@@ -79,7 +97,7 @@ Trong file Vue, dùng `@` cho thư mục `src`, ví dụ `import AppButton from 
 <AppToggle v-model="automatic" label="Phơi sáng tự động" color="var(--hk-blue)" />
 ```
 
-- `AppButton` hỗ trợ `primary` (mặc định), `outline`, `ghost`, `danger`, `navigation` và `attached`. Dùng `attached` cho nút ở mép phải thẻ thiết bị. `selected` đánh dấu nút `navigation` đang chọn. `color` đổi nền ở kiểu primary/attached, viền ở kiểu outline/danger/navigation và màu chữ ở kiểu ghost. `text-color` chỉnh màu chữ mặc định. `disabled` và `loading` khóa nút. `loading-label` đặt nhãn đang xử lý.
+- `AppButton` hỗ trợ `primary` (mặc định), `outline`, `ghost`, `danger`, `navigation`, `attached` và `parameter`. Dùng `attached` cho nút ở mép phải thẻ thiết bị và `parameter` cho nút tăng giảm hoặc chọn nhanh trong Image Quality. `selected` đánh dấu nút `navigation` đang chọn. `color` đổi nền ở kiểu primary/attached, viền ở kiểu outline/danger/navigation và màu chữ ở kiểu ghost. `text-color` chỉnh màu chữ mặc định. `disabled` và `loading` khóa nút. `loading-label` đặt nhãn đang xử lý.
 - `AppModal` nhận `v-model:open`, `title` và kích thước do nơi gọi đặt qua `width`, `height` (số tính bằng px hoặc chuỗi CSS). Kéo thanh tiêu đề hoặc dùng phím mũi tên khi tiêu đề có tiêu điểm để di chuyển. Dùng `:draggable="false"` để khóa vị trí và `:close-on-esc="false"` để tắt phím Esc.
 - Bật riêng từng nút bằng `show-ok`, `show-apply`, `show-cancel` hoặc thêm nút qua slot `#actions`. OK phát `ok` và đóng. Apply phát `apply` và giữ cửa sổ mở. Cancel, × và Esc phát `cancel` rồi đóng. Histogram chỉ dùng `show-ok`.
 - `AppToggle` dùng `v-model` kiểu Boolean và cần `label`. `color` chỉnh màu khi bật, `off-color` chỉnh màu khi tắt, `thumb-color` chỉnh màu núm khi bật. `disabled` khóa công tắc.

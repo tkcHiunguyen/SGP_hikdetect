@@ -4,9 +4,12 @@ import json
 import unittest
 from dataclasses import asdict
 from ipaddress import IPv4Address
+from pathlib import Path
+from tempfile import TemporaryDirectory
 from threading import Event
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, Mock, call, patch
+from unittest.mock import ANY, AsyncMock, Mock, call, patch
+from urllib.parse import urlencode
 
 from main import app
 from vendor.hikrobot_mvs.MvImport import CameraParams_header as camera_types
@@ -19,14 +22,15 @@ from .service import CameraService, camera_service
 from .stream_runtime import Frame
 
 OFFLINE = {"connected": False, "device_id": None, "connection_id": None, "streaming": False}
+QUALITY = {"exposure_us": 200, "gain_db": 2, "frame_rate": 60}
 
 
-async def camera_request(payload=None, action=None):
+async def camera_request(payload=None, action=None, *, query=None):
     """Run FastAPI in process, without starting the real SDK auto-scan."""
-    scan = payload is None
+    is_get = payload is None
     scope = {
-        "type": "http", "method": "GET" if scan else "POST", "query_string": b"",
-        "path": "/api/camera/" + (action or ("scan-devices" if scan else "connect-device")),
+        "type": "http", "method": "GET" if is_get else "POST", "query_string": urlencode(query or {}).encode(),
+        "path": "/api/camera/" + (action or ("scan-devices" if is_get else "connect-device")),
         "headers": [(b"content-type", b"application/json")],
     }
     receive = AsyncMock(return_value={"type": "http.request", "body": json.dumps(payload).encode()})
@@ -59,14 +63,34 @@ class CameraConnectTests(unittest.IsolatedAsyncioTestCase):
         self.camera.MV_CC_CreateHandle.return_value = 0
         self.camera.MV_CC_OpenDevice.return_value = 0
         self.camera.MV_CC_IsDeviceConnected.return_value = True
-        self.camera.MV_CC_GetOptimalPacketSize.return_value = 1500
+        self.packet_size = 1500
+
+        def read_packet(key, node):
+            self.assertEqual(key, "GevSCPSPacketSize")
+            node.nCurValue, node.nMin, node.nMax, node.nInc = self.packet_size, 576, 9000, 4
+            return 0
+
+        def set_packet(key, value):
+            self.assertEqual(key, "GevSCPSPacketSize")
+            self.packet_size = value
+            return 0
+
+        self.camera.MV_CC_GetIntValueEx.side_effect = read_packet
+        self.camera.MV_CC_GetOptimalPacketSize.return_value = self.packet_size
+        self.camera.MV_CC_SetIntValue.side_effect = set_packet
         self.camera.MV_CC_SetGrabStrategy.return_value = 0
         self.camera.MV_CC_StartGrabbing.return_value = 0
         self.camera.MV_CC_StopGrabbing.return_value = 0
         self.camera.MV_CC_FreeImageBuffer.return_value = 0
         self.camera.MV_CC_CloseDevice.return_value = 0
         self.camera.MV_CC_DestroyHandle.return_value = 0
+        self.camera.MV_CC_SetEnumValueByString.return_value = 0
+        self.camera.MV_CC_SetCommandValue.return_value = 0
+        self._mock_image_quality()
+        storage = TemporaryDirectory()
+        self.addCleanup(storage.cleanup)
         for fixture in (
+            patch.object(mvs, "_PACKET_DIR", Path(storage.name)),
             patch.object(controller, "camera_service", CameraService()),
             patch.object(camera_types, "MvCamera", self.factory, create=True),
             patch.multiple(camera_types, create=True, MV_E_CALLORDER=sdk_errors.MV_E_CALLORDER,
@@ -93,6 +117,143 @@ class CameraConnectTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(await camera_request({"device_id": device["device_id"]}, "start-stream"),
                          (200, dict(connection, connected=True, streaming=True)))
         return connection
+
+    async def test_image_quality_reads_settings_and_access_without_interrupting_acquisition(self):
+        session = await self._start_stream(self.gige)
+        nodes = {"ExposureTime": (850.5, 10, 20000), "Gain": (0, 0, 24), "AcquisitionFrameRate": (60, 1, 80)}
+
+        def read_float(key, node):
+            node.fCurValue, node.fMin, node.fMax = nodes[key]
+            return 0
+
+        def read_access(key, mode):
+            mode.value = camera_types.AM_RO if key == "ExposureTime" else camera_types.AM_RW
+            return 0
+
+        def read_auto(key, mode):
+            self.assertEqual(key, "ExposureAuto")
+            mode.nCurValue = camera_types.MV_EXPOSURE_AUTO_MODE_CONTINUOUS
+            return 0
+
+        self.camera.MV_CC_GetFloatValue.side_effect = read_float
+        self.camera.MV_XML_GetNodeAccessMode.side_effect = read_access
+        self.camera.MV_CC_GetEnumValue.side_effect = read_auto
+        self.assertEqual(await camera_request(action="image-quality", query=session), (200, {
+            **session, "auto_exposure": True,
+            "exposure_us": {"value": 850.5, "min": 10, "max": 20000, "step": None, "writable": False},
+            "gain_db": {"value": 0, "min": 0, "max": 24, "step": None, "writable": True},
+            "frame_rate": {"value": 60, "min": 1, "max": 80, "step": None, "writable": True},
+        }))
+        self.assertTrue(mvs.current_stream().running)
+        self.camera.MV_CC_StopGrabbing.assert_not_called()
+        self.camera.MV_CC_SetFloatValue.assert_not_called()
+        self.camera.MV_CC_SetEnumValue.assert_not_called()
+        self.factory.MV_CC_EnumDevices.assert_called_once()
+
+    async def test_image_quality_isolates_bad_nodes_and_never_infers_write_access(self):
+        session = await self._connect(self.usb)
+
+        def read_float(key, node):
+            if key == "ExposureTime":
+                return sdk_errors.MV_E_SUPPORT
+            node.fCurValue, node.fMin, node.fMax = 2, 0, 24 if key == "Gain" else float("nan")
+            return 0
+
+        self.camera.MV_CC_GetFloatValue.side_effect = read_float
+        self.camera.MV_XML_GetNodeAccessMode.side_effect = OSError()
+        self.camera.MV_CC_GetEnumValue.return_value = sdk_errors.MV_E_SUPPORT
+        self.assertEqual(await camera_request(action="image-quality", query=session), (200, {
+            **session, "auto_exposure": None, "exposure_us": None, "frame_rate": None,
+            "gain_db": {"value": 2, "min": 0, "max": 24, "step": None, "writable": False},
+        }))
+        self.camera.MV_CC_GetFloatValue.side_effect = OSError()
+        self.assertEqual((await camera_request(action="image-quality", query=session))[0], 503)
+        self.camera.MV_CC_StartGrabbing.assert_not_called()
+        self.camera.MV_CC_CloseDevice.assert_not_called()
+
+    def _mock_image_quality(self):
+        nodes = {"ExposureTime": [200, 45, 981003], "Gain": [2, 0, 24], "AcquisitionFrameRate": [60, 1, 100000]}
+
+        def read_float(key, node):
+            if key not in nodes:
+                return sdk_errors.MV_E_SUPPORT
+            node.fCurValue, node.fMin, node.fMax = nodes[key]
+            return 0
+
+        def set_float(key, value):
+            nodes[key][0] = round(value, 1)
+            return 0
+
+        def read_access(key, mode):
+            mode.value = camera_types.AM_RW
+            return 0
+
+        self.camera.MV_CC_GetFloatValue.side_effect = read_float
+        self.camera.MV_CC_SetFloatValue.side_effect = set_float
+        self.camera.MV_XML_GetNodeAccessMode.side_effect = read_access
+        self.camera.MV_CC_GetEnumValue.return_value = 0
+
+    async def test_image_quality_writes_one_node_and_returns_camera_readback_during_acquisition(self):
+        session = await self._start_stream(self.gige)
+        for parameter, key, value in (("exposure_us", "ExposureTime", 500),
+                                      ("gain_db", "Gain", 4.12),
+                                      ("frame_rate", "AcquisitionFrameRate", 30)):
+            status, body = await camera_request(dict(session, parameter=parameter, value=value), "image-quality")
+            self.assertEqual(status, 200)
+            self.assertEqual(body["connection_id"], session["connection_id"])
+            self.assertAlmostEqual(body[parameter]["value"], round(value, 1), places=5)
+            self.camera.MV_CC_SetFloatValue.assert_called_once_with(key, value)
+            self.camera.MV_CC_SetFloatValue.reset_mock()
+        self.assertTrue(mvs.current_stream().running)
+        self.camera.MV_CC_StopGrabbing.assert_not_called()
+        self.camera.MV_CC_SetEnumValue.assert_not_called()
+        self.camera.MV_CC_SetBoolValue.assert_not_called()
+        self.camera.MV_CC_SetCommandValue.assert_not_called()
+
+    async def test_image_quality_rejects_stale_invalid_and_locked_edits_without_writing(self):
+        session = await self._connect(self.gige)
+        body = dict(session, parameter="exposure_us", value=500)
+        stale = dict(body, connection_id="0" * 32)
+        self.assertEqual((await camera_request(stale, "image-quality"))[0], 409)
+        self.camera.MV_CC_GetFloatValue.assert_not_called()
+        for invalid in (dict(body, parameter="TriggerMode"), dict(body, gain_db=3),
+                        dict(body, value=True), dict(body, value="200"), dict(body, value=44)):
+            self.assertEqual((await camera_request(invalid, "image-quality"))[0], 422)
+
+        def auto_enabled(key, mode):
+            mode.nCurValue = camera_types.MV_EXPOSURE_AUTO_MODE_CONTINUOUS
+            return 0
+
+        self.camera.MV_CC_GetEnumValue.side_effect = auto_enabled
+        self.assertEqual((await camera_request(body, "image-quality"))[0], 409)
+        self.camera.MV_XML_GetNodeAccessMode.side_effect = OSError()
+        self.assertEqual((await camera_request(dict(body, parameter="gain_db", value=3), "image-quality"))[0], 409)
+        self.camera.MV_CC_SetFloatValue.assert_not_called()
+
+    async def test_image_quality_missing_confirmation_is_not_a_success_or_a_second_write(self):
+        session = await self._connect(self.gige)
+
+        def lose_readback(key, value):
+            self.camera.MV_CC_GetFloatValue.side_effect = OSError()
+            return 0
+
+        self.camera.MV_CC_SetFloatValue.side_effect = lose_readback
+        status, _ = await camera_request(dict(session, parameter="gain_db", value=12), "image-quality")
+        self.assertEqual(status, 503)
+        self.camera.MV_CC_SetFloatValue.assert_called_once_with("Gain", 12)
+
+    async def test_image_quality_rejects_missing_wrong_and_expired_sessions_before_reading_nodes(self):
+        session = await self._connect(self.gige)
+        for query in ({}, dict(session, device_id=" "), dict(session, connection_id="invalid")):
+            self.assertEqual((await camera_request(action="image-quality", query=query))[0], 422)
+        wrong = dict(session, device_id=self.usb["device_id"])
+        self.assertEqual((await camera_request(action="image-quality", query=wrong))[0], 409)
+        await camera_request({"device_id": session["device_id"]}, "disconnect-device")
+        self.assertEqual((await camera_request(action="image-quality", query=session))[0], 409)
+        await self._connect(self.gige)
+        self.assertEqual((await camera_request(action="image-quality", query=session))[0], 409)
+        self.camera.MV_CC_GetFloatValue.assert_not_called()
+        self.camera.MV_CC_GetEnumValue.assert_not_called()
 
     async def test_latest_only_acquisition_releases_buffers_and_preserves_connection_on_stop(self):
         request = {"device_id": self.gige["device_id"]}
@@ -130,7 +291,7 @@ class CameraConnectTests(unittest.IsolatedAsyncioTestCase):
             self.camera.MV_CC_StartGrabbing.assert_called_once()
             self.assertEqual(self.camera.MV_CC_FreeImageBuffer.call_count, 3)
             self.assertEqual(await camera_request(action="connection-status"), (200, running))
-            stream = controller.camera_service.current_stream()
+            stream = await controller.camera_service.current_stream()
             revision, frame = stream.wait_next(0)
             self.assertEqual((revision, frame.frame_index, frame.pixels), (3, 103, bytes([103, 7])))
             for action in ("stop-stream", "disconnect-device"):
@@ -201,7 +362,7 @@ class CameraConnectTests(unittest.IsolatedAsyncioTestCase):
         for action in ("disconnect", "loss", "shutdown"):
             self.camera.MV_CC_IsDeviceConnected.return_value = True
             await self._start_stream(self.gige)
-            session = controller.camera_service.current_stream()
+            session = await controller.camera_service.current_stream()
             self.assertTrue(session.running)
             if action == "loss":
                 self.camera.MV_CC_IsDeviceConnected.return_value = False
@@ -211,7 +372,7 @@ class CameraConnectTests(unittest.IsolatedAsyncioTestCase):
             else:
                 self.assertEqual((await camera_request(request, "disconnect-device"))[0], 200)
             self.assertFalse(session.running)
-            self.assertIsNone(controller.camera_service.current_stream())
+            self.assertIsNone(await controller.camera_service.current_stream())
             self.assertEqual(self.camera.method_calls[-3:], [
                 call.MV_CC_StopGrabbing(), call.MV_CC_CloseDevice(), call.MV_CC_DestroyHandle(),
             ])
@@ -221,7 +382,7 @@ class CameraConnectTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((await camera_request(self.gige))[0], 200)
         with patch.object(self.camera.MV_CC_StartGrabbing, "return_value", 1):
             self.assertEqual((await camera_request(request, "start-stream"))[0], 503)
-        self.assertIsNone(controller.camera_service.current_stream())
+        self.assertIsNone(await controller.camera_service.current_stream())
         self.camera.MV_CC_GetImageBuffer.return_value = 0
         with self.assertRaisesRegex(RuntimeError, "Invalid MVS"):
             mvs._read_latest(self.camera, camera_types, mvs._CameraMetrics())
@@ -315,7 +476,8 @@ class CameraConnectTests(unittest.IsolatedAsyncioTestCase):
         self.factory.assert_called_once_with()
         self.assertEqual(self.camera.method_calls, [
             call.MV_CC_CreateHandle(info), call.MV_CC_OpenDevice(camera_types.MV_ACCESS_Exclusive, 0),
-            call.MV_CC_IsDeviceConnected(), call.MV_CC_GetOptimalPacketSize(), call.MV_CC_IsDeviceConnected(),
+            call.MV_CC_IsDeviceConnected(), call.MV_CC_GetIntValueEx("GevSCPSPacketSize", ANY),
+            call.MV_CC_GetOptimalPacketSize(), call.MV_CC_IsDeviceConnected(),
         ])
         self.assertEqual((await camera_request(self.usb))[0], 409)
         self.camera.MV_CC_CloseDevice.assert_not_called()
@@ -339,6 +501,113 @@ class CameraConnectTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((await camera_request(self.usb))[0], 200)
         self.factory.MV_CC_EnumDevices.assert_called_once()
         self.factory.MV_CC_Finalize.assert_not_called()
+
+    async def test_apply_saves_only_user_set_one_and_keeps_an_idle_camera_idle(self):
+        session = await self._connect(self.gige)
+        payload = dict(session, streaming=False)
+        self.assertEqual(await camera_request(dict(payload, expected_image_quality=QUALITY), "user-set-save"), (200, {
+            **payload, "connected": True, "user_set": "UserSet1", "startup_set": True,
+        }))
+        self.assertEqual(self.camera.method_calls[-3:], [
+            call.MV_CC_SetEnumValueByString("UserSetSelector", "UserSet1"),
+            call.MV_CC_SetCommandValue("UserSetSave"),
+            call.MV_CC_SetEnumValueByString("UserSetDefault", "UserSet1"),
+        ])
+        self.camera.MV_CC_StartGrabbing.assert_not_called()
+        self.camera.MV_CC_StopGrabbing.assert_not_called()
+        self.camera.MV_CC_SetFloatValue.assert_not_called()
+
+    async def test_apply_pauses_and_resumes_the_confirmed_stream_before_preview_reconnects(self):
+        session = await self._start_stream(self.gige)
+        old = mvs.current_stream()
+        saving, finish = Event(), Event()
+
+        def save(key):
+            self.assertEqual(key, "UserSetSave")
+            self.assertFalse(old.running)
+            saving.set()
+            self.assertTrue(finish.wait(2))
+            return 0
+
+        self.camera.MV_CC_SetCommandValue.side_effect = save
+        payload = dict(session, streaming=True)
+        apply = asyncio.create_task(camera_request(dict(payload, expected_image_quality=QUALITY), "user-set-save"))
+        try:
+            self.assertTrue(await asyncio.to_thread(saving.wait, 1))
+            preview = asyncio.create_task(controller.camera_service.current_stream())
+            await asyncio.sleep(0)
+            self.assertFalse(preview.done())
+        finally:
+            finish.set()
+        self.assertEqual(await apply, (200, {**payload, "connected": True, "user_set": "UserSet1", "startup_set": True}))
+        self.assertIs(await preview, mvs.current_stream())
+        self.assertIsNot(mvs.current_stream(), old)
+        self.camera.MV_CC_SetCommandValue.assert_called_once_with("UserSetSave")
+        self.camera.MV_CC_StopGrabbing.assert_called_once()
+        self.assertEqual(self.camera.MV_CC_StartGrabbing.call_count, 2)
+        self.camera.MV_CC_CloseDevice.assert_not_called()
+
+    async def test_apply_rejects_unconfirmed_sessions_and_stream_transitions_before_stopping(self):
+        session = await self._start_stream(self.gige)
+        payload = dict(session, streaming=True, expected_image_quality=QUALITY)
+        for invalid in (session, dict(session, streaming=True), dict(payload, user_set="UserSet0"),
+                        dict(payload, streaming=1), dict(payload, expected_image_quality={}),
+                        dict(payload, expected_image_quality=dict(QUALITY, gain_db=True))):
+            self.assertEqual((await camera_request(invalid, "user-set-save"))[0], 422)
+        for stale in (dict(payload, connection_id="a" * 32), dict(payload, streaming=False),
+                      dict(payload, device_id=self.usb["device_id"])):
+            self.assertEqual((await camera_request(stale, "user-set-save"))[0], 409)
+        self.camera.MV_CC_StopGrabbing.assert_not_called()
+        self.camera.MV_CC_SetEnumValueByString.assert_not_called()
+        self.camera.MV_CC_SetCommandValue.assert_not_called()
+
+    async def test_apply_does_not_touch_user_sets_if_acquisition_cannot_stop(self):
+        payload = dict(await self._start_stream(self.usb), streaming=True, expected_image_quality=QUALITY)
+        with patch.object(self.camera, "MV_CC_StopGrabbing", return_value=1) as stop, self.assertLogs("uvicorn.hik", level="ERROR"):
+            self.assertEqual((await camera_request(payload, "user-set-save"))[0], 503)
+        self.camera.MV_CC_SetEnumValueByString.assert_not_called()
+        self.camera.MV_CC_SetCommandValue.assert_not_called()
+        self.camera.MV_CC_StartGrabbing.assert_called_once()
+        stop.assert_called_once()
+
+    async def test_apply_rejects_another_tabs_edit_before_stopping_or_saving(self):
+        session = await self._start_stream(self.gige)
+        edit = dict(session, parameter="exposure_us", value=500)
+        self.assertEqual((await camera_request(edit, "image-quality"))[0], 200)
+        payload = dict(session, streaming=True, expected_image_quality=QUALITY)
+        self.assertEqual((await camera_request(payload, "user-set-save"))[0], 409)
+        self.camera.MV_CC_StopGrabbing.assert_not_called()
+        self.camera.MV_CC_SetEnumValueByString.assert_not_called()
+        self.camera.MV_CC_SetCommandValue.assert_not_called()
+        self.assertTrue(mvs.current_stream().running)
+
+    async def test_apply_never_falls_back_to_another_slot_or_retries_a_failed_save(self):
+        payload = dict(await self._start_stream(self.gige), streaming=True, expected_image_quality=QUALITY)
+        select = self.camera.MV_CC_SetEnumValueByString
+        select.return_value = sdk_errors.MV_E_SUPPORT
+        with self.assertLogs("uvicorn.hik", level="ERROR"):
+            self.assertEqual((await camera_request(payload, "user-set-save"))[0], 503)
+        select.assert_called_once_with("UserSetSelector", "UserSet1")
+        self.camera.MV_CC_SetCommandValue.assert_not_called()
+        self.assertTrue(mvs.current_stream().running)
+        select.return_value = 0
+        self.camera.MV_CC_SetCommandValue.return_value = sdk_errors.MV_E_PARAMETER
+        with self.assertLogs("uvicorn.hik", level="ERROR"):
+            self.assertEqual((await camera_request(payload, "user-set-save"))[0], 503)
+        self.camera.MV_CC_SetCommandValue.assert_called_once_with("UserSetSave")
+        self.assertEqual(select.call_args_list, [call("UserSetSelector", "UserSet1")] * 2)
+        self.assertTrue(mvs.current_stream().running)
+
+    async def test_apply_reports_saved_settings_even_if_startup_and_resume_fail(self):
+        session = await self._start_stream(self.usb)
+        self.camera.MV_CC_SetEnumValueByString.side_effect = [0, sdk_errors.MV_E_SUPPORT]
+        self.camera.MV_CC_StartGrabbing.return_value = sdk_errors.MV_E_PARAMETER
+        with patch.object(socket_server, "emit", new_callable=AsyncMock) as emit, self.assertLogs("uvicorn.hik"):
+            result = await camera_request(dict(session, streaming=True, expected_image_quality=QUALITY), "user-set-save")
+        stopped = dict(session, connected=True, streaming=False)
+        self.assertEqual(result, (200, {**stopped, "user_set": "UserSet1", "startup_set": False}))
+        emit.assert_awaited_once_with("camera-connection", stopped, to=None)
+        self.camera.MV_CC_SetCommandValue.assert_called_once_with("UserSetSave")
 
     async def test_reboot_only_resets_the_confirmed_camera_once_after_stopping_acquisition(self):
         payload = await self._start_stream(self.gige)
@@ -510,7 +779,118 @@ class CameraConnectTests(unittest.IsolatedAsyncioTestCase):
         self.camera.MV_CC_CloseDevice.assert_called_once()
         self.camera.MV_CC_DestroyHandle.assert_called_once()
         self.camera.MV_CC_GetOptimalPacketSize.assert_not_called()
+        self.camera.MV_CC_GetIntValueEx.assert_not_called()
+        self.camera.MV_CC_SetIntValue.assert_not_called()
         self.camera.MV_CC_StartGrabbing.assert_not_called()
+
+    async def test_gige_packet_size_is_temporary_and_never_saved_to_user_set(self):
+        self.camera.MV_CC_GetOptimalPacketSize.return_value = 8164
+        session = await self._connect(self.gige)
+        self.camera.MV_CC_SetIntValue.assert_not_called()
+        sizes = []
+        self.camera.MV_CC_StartGrabbing.side_effect = lambda: sizes.append(self.packet_size) or 0
+        self.camera.MV_CC_SetCommandValue.side_effect = lambda key: sizes.append(self.packet_size) or 0
+        await self._start_stream(self.gige)
+        payload = dict(session, streaming=True, expected_image_quality=QUALITY)
+        self.assertEqual((await camera_request(payload, "user-set-save"))[0], 200)
+        self.assertEqual(sizes, [8164, 1500, 8164])
+        device = {"device_id": session["device_id"]}
+        self.assertEqual((await camera_request(device, "stop-stream"))[0], 200)
+        self.assertEqual(self.packet_size, 1500)
+        await self._start_stream(self.gige)
+        self.assertEqual((await camera_request(device, "disconnect-device"))[0], 200)
+        self.assertEqual(self.packet_size, 1500)
+        self.camera.MV_CC_GetOptimalPacketSize.assert_called_once()
+        self.assertEqual(self.camera.MV_CC_SetIntValue.call_args_list,
+                         [call("GevSCPSPacketSize", 8164), call("GevSCPSPacketSize", 1500)] * 3)
+        self.assertFalse(list(mvs._PACKET_DIR.iterdir()))
+
+    async def test_gige_reconnect_keeps_unrestored_size_out_of_user_set_after_sdk_shutdown(self):
+        self.camera.MV_CC_GetOptimalPacketSize.return_value = 8164
+        session = await self._start_stream(self.gige)
+        device = {"device_id": session["device_id"]}
+        with patch.object(self.camera, "MV_CC_SetIntValue", return_value=1), self.assertLogs("uvicorn.hik"):
+            self.assertEqual((await camera_request(device, "disconnect-device"))[0], 503)
+        self.assertEqual(self.packet_size, 8164)
+        mvs.close_sdk()
+        mvs._sdk = camera_types
+        await camera_request()
+        session = await self._connect(self.gige)
+        payload = dict(session, streaming=False, expected_image_quality=QUALITY)
+        with patch.object(self.camera, "MV_CC_SetIntValue", return_value=1), self.assertLogs("uvicorn.hik"):
+            self.assertEqual((await camera_request(payload, "user-set-save"))[0], 503)
+        self.camera.MV_CC_SetCommandValue.assert_not_called()
+        self.assertEqual((await camera_request(payload, "user-set-save"))[0], 200)
+        self.assertEqual(self.packet_size, 1500)
+        self.camera.MV_CC_SetCommandValue.assert_called_once_with("UserSetSave")
+
+    async def test_gige_apply_resumes_after_one_failed_packet_confirmation_without_saving(self):
+        self.camera.MV_CC_GetOptimalPacketSize.return_value = 8164
+        session = await self._start_stream(self.gige)
+        read = self.camera.MV_CC_GetIntValueEx
+        normal = read.side_effect
+
+        def fail_once(key, node):
+            read.side_effect = normal
+            return sdk_errors.MV_E_SUPPORT
+
+        read.side_effect = fail_once
+        payload = dict(session, streaming=True, expected_image_quality=QUALITY)
+        with self.assertLogs("uvicorn.hik"):
+            self.assertEqual((await camera_request(payload, "user-set-save"))[0], 503)
+        self.camera.MV_CC_SetCommandValue.assert_not_called()
+        self.assertTrue(mvs.connection_status().streaming)
+        self.assertEqual(self.packet_size, 8164)
+        self.assertEqual(self.camera.MV_CC_StartGrabbing.call_count, 2)
+
+    async def test_gige_packet_size_skips_invalid_probes_and_falls_back_after_a_rejected_write(self):
+        device = {"device_id": self.gige["device_id"]}
+        for size in (0, sdk_errors.MV_E_SUPPORT, 1500):
+            self.camera.MV_CC_GetOptimalPacketSize.return_value = size
+            await self._start_stream(self.gige)
+            self.assertEqual((await camera_request(device, "disconnect-device"))[0], 200)
+        self.camera.MV_CC_SetIntValue.assert_not_called()
+        self.camera.MV_CC_GetOptimalPacketSize.return_value = 4096
+        self.camera.MV_CC_SetIntValue.side_effect = OSError("Rejected")
+        with self.assertLogs("uvicorn.hik", level="WARNING"):
+            await self._start_stream(self.gige)
+        self.assertEqual(self.packet_size, 1500)
+        self.assertEqual((await camera_request(device, "stop-stream"))[0], 200)
+        self.camera.MV_CC_SetIntValue.assert_called_once_with("GevSCPSPacketSize", 4096)
+
+    async def test_gige_preserves_original_when_recovery_record_cannot_be_written(self):
+        self.camera.MV_CC_GetOptimalPacketSize.return_value = 8164
+        with patch.object(Path, "replace", side_effect=PermissionError()), self.assertLogs("uvicorn.hik"):
+            await self._start_stream(self.gige)
+        self.assertEqual(self.packet_size, 1500)
+        self.camera.MV_CC_SetIntValue.assert_not_called()
+
+    async def test_gige_packet_size_restores_after_failed_start_and_blocks_save_on_failed_restore(self):
+        self.camera.MV_CC_GetOptimalPacketSize.return_value = 4096
+        session = await self._connect(self.gige)
+        device = {"device_id": session["device_id"]}
+        with patch.object(self.camera, "MV_CC_StartGrabbing", return_value=1), self.assertLogs("uvicorn.hik"):
+            self.assertEqual((await camera_request(device, "start-stream"))[0], 503)
+        self.assertEqual(self.packet_size, 1500)
+        await self._start_stream(self.gige)
+        self.assertEqual(self.packet_size, 4096)
+        with patch.object(self.camera, "MV_CC_SetIntValue", return_value=0), self.assertLogs("uvicorn.hik"):
+            for streaming in (True, False):
+                payload = dict(session, streaming=streaming, expected_image_quality=QUALITY)
+                self.assertEqual((await camera_request(payload, "user-set-save"))[0], 503)
+        self.camera.MV_CC_SetCommandValue.assert_not_called()
+        self.assertEqual((await camera_request(device, "stop-stream"))[0], 200)
+        self.assertEqual(self.packet_size, 1500)
+
+    async def test_gige_packet_size_restores_even_when_readback_is_lost(self):
+        self.camera.MV_CC_GetOptimalPacketSize.return_value = 8164
+        session = await self._start_stream(self.gige)
+        with patch.object(self.camera, "MV_CC_GetIntValueEx", return_value=sdk_errors.MV_E_SUPPORT), \
+                self.assertLogs("uvicorn.hik"):
+            payload = dict(session, streaming=True, expected_image_quality=QUALITY)
+            self.assertEqual((await camera_request(payload, "user-set-save"))[0], 503)
+        self.assertEqual(self.packet_size, 1500)
+        self.camera.MV_CC_SetCommandValue.assert_not_called()
 
     async def test_status_replays_on_join_and_broadcasts_only_changes_without_scanning(self):
         await self._test_status_replays(controller.camera_service)

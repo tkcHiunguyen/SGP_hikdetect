@@ -1,11 +1,13 @@
 <script setup>
 import { ref, shallowRef, useTemplateRef } from 'vue'
 import AppPanel from '@/components/ui/AppPanel.vue'
+import { useCameraStore } from '@/stores/cameraStore.js'
 import StreamDisplayMetrics from './components/StreamDisplayMetrics.vue'
 import StreamDisplayToolbar from './components/StreamDisplayToolbar.vue'
 import StreamDisplayViewport from './components/StreamDisplayViewport.vue'
 import { useViewportZoom } from './useViewportZoom.js'
 
+const cameras = useCameraStore()
 const hidden = ref(false)
 const crosshair = ref(false)
 const grid = ref(false)
@@ -45,7 +47,7 @@ async function handleCaptureFrame() {
 <template>
   <AppPanel title="Live View" title-tag="h2" title-id="stream-display-title" wrap-header>
     <template #actions>
-      <StreamDisplayMetrics :frame-info="frameInfo" />
+      <StreamDisplayMetrics :frame-info="frameInfo" :image-quality="cameras.imageQuality" :streaming="cameras.streaming" />
     </template>
     <div class="grid h-full min-h-0 min-w-0 grid-rows-[auto_minmax(0,1fr)] gap-2">
       <StreamDisplayToolbar

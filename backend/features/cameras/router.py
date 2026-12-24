@@ -1,8 +1,9 @@
 from fastapi import APIRouter
 
 from .controller import (
-    connect_camera_device, disconnect_camera_device, get_camera_connection_status, reboot_camera_device, scan_camera_devices,
-    start_camera_stream, stop_camera_stream, stream_camera_frames,
+    connect_camera_device, disconnect_camera_device, get_camera_connection_status, get_camera_image_quality,
+    reboot_camera_device, save_camera_user_set, scan_camera_devices, start_camera_stream, stop_camera_stream,
+    stream_camera_frames, update_camera_image_quality,
 )
 from .schemas import CameraConnectionStatus, ConnectDeviceResponse
 
@@ -19,6 +20,25 @@ camera_router.get(
     summary="Read camera connection status",
     responses={503: {"description": "MVS connection status unavailable"}},
 )(get_camera_connection_status)
+camera_router.get(
+    "/image-quality",
+    operation_id="get_camera_image_quality",
+    summary="Read Image Quality settings for the active camera connection",
+    responses={
+        409: {"description": "The requested camera connection is no longer active"},
+        503: {"description": "Camera settings unavailable"},
+    },
+)(get_camera_image_quality)
+camera_router.post(
+    "/image-quality",
+    operation_id="update_camera_image_quality",
+    summary="Write Image Quality settings for the active camera connection",
+    responses={
+        409: {"description": "Camera session changed or the setting is locked"},
+        422: {"description": "Invalid parameter or value outside the camera range"},
+        503: {"description": "Camera settings could not be applied"},
+    },
+)(update_camera_image_quality)
 camera_router.post(
     "/connect-device",
     operation_id="connect_camera_device",
@@ -47,6 +67,15 @@ camera_router.post(
         503: {"description": "Reboot unconfirmed or handle cleanup failed after an accepted reboot"},
     },
 )(reboot_camera_device)
+camera_router.post(
+    "/user-set-save",
+    operation_id="save_camera_user_set",
+    summary="Save settings to UserSet1, select it at startup and resume active acquisition",
+    responses={
+        409: {"description": "Camera connection, acquisition state or Image Quality changed"},
+        503: {"description": "UserSet1 save could not be confirmed"},
+    },
+)(save_camera_user_set)
 camera_router.post(
     "/start-stream",
     operation_id="start_camera_stream",

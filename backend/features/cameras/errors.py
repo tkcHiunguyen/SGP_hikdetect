@@ -9,6 +9,10 @@ class CameraConflictError(Exception):
     """The request conflicts with the current camera state."""
 
 
+class CameraParameterError(Exception):
+    """The requested value is outside the camera's current limits."""
+
+
 class MvsCleanupError(RuntimeError):
     """MVS cleanup attempted every native release step but one or more failed."""
 

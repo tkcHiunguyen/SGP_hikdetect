@@ -1,5 +1,5 @@
 from dataclasses import dataclass
-from typing import Annotated
+from typing import Annotated, Literal
 
 from pydantic import BaseModel, Field, with_config
 
@@ -37,6 +37,18 @@ class RebootDeviceRequest(DeviceRequest):
     connection_id: ConnectionId
 
 
+class ImageQualityExpectation(BaseModel, strict=True, allow_inf_nan=False, extra="forbid"):
+    exposure_us: float | None
+    gain_db: float | None
+    frame_rate: float | None
+
+
+class UserSetSaveRequest(DeviceRequest):
+    connection_id: ConnectionId
+    streaming: bool = Field(strict=True)
+    expected_image_quality: ImageQualityExpectation
+
+
 class CameraConnectionStatus(BaseModel):
     connected: bool
     device_id: str | None
@@ -47,3 +59,31 @@ class CameraConnectionStatus(BaseModel):
 class ConnectDeviceResponse(CameraConnectionStatus):
     device_id: str
     message: str
+
+
+class CameraParameter(BaseModel, allow_inf_nan=False):
+    value: float
+    min: float
+    max: float
+    step: float | None = None  # MVCC_FLOATVALUE does not report an increment.
+    writable: bool
+
+
+class ImageQualityResponse(BaseModel):
+    device_id: DeviceId
+    connection_id: ConnectionId
+    exposure_us: CameraParameter | None
+    gain_db: CameraParameter | None
+    frame_rate: CameraParameter | None
+    auto_exposure: bool | None
+
+
+class ImageQualityUpdateRequest(DeviceRequest):
+    connection_id: ConnectionId
+    parameter: Literal["exposure_us", "gain_db", "frame_rate"]
+    value: float = Field(strict=True, allow_inf_nan=False)
+
+
+class UserSetSaveResponse(CameraConnectionStatus):
+    user_set: Literal["UserSet1"] = "UserSet1"
+    startup_set: bool

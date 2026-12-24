@@ -4,6 +4,7 @@ import AppPanel from '@/components/ui/AppPanel.vue'
 import AppSidebar from '@/components/ui/AppSidebar.vue'
 import { useStreamStore } from '@/stores/streamStore.js'
 import CameraDevice from './components/CameraDevice.vue'
+import ImageQuality from './components/ImageQuality.vue'
 
 const stream = useStreamStore()
 </script>
@@ -19,7 +20,7 @@ const stream = useStreamStore()
     :min-width="200"
   >
     <CameraDevice />
-    <AppPanel title="Image Quality" />
+    <ImageQuality />
     <AppPanel title="Auto Exposure" />
     <AppPanel title="ROI" />
   </AppSidebar>

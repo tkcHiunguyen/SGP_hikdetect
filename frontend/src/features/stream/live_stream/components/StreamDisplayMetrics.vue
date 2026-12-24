@@ -1,7 +1,9 @@
 <script setup>
 import { computed } from 'vue'
+import { useGainDisplay } from '../../shared/useGainDisplay.js'
 
-const props = defineProps({ frameInfo: Object })
+const props = defineProps({ frameInfo: Object, imageQuality: Object, streaming: Boolean })
+const gainDisplayMax = useGainDisplay(() => props.imageQuality?.gainDb)
 
 // Live View header readings. Keep zero values visible when other metrics are missing.
 function displayMetric(value) {
@@ -10,11 +12,15 @@ function displayMetric(value) {
 
 const displayMetrics = computed(() => {
   const frame = props.frameInfo
+  const idle = props.streaming ? null : props.imageQuality
+  const exposure = frame ? frame.exposure_us : idle?.exposureUs?.value
+  const gain = frame ? frame.gain_db : idle?.gainDb?.value
+  const gainSetting = props.imageQuality?.gainDb
   return [
     { label: 'FPS', value: displayMetric(frame?.fps) },
     { label: 'FRAME', value: frame?.frame_index ?? '--' },
-    { label: 'EXPOSURE', value: displayMetric(frame?.exposure_us), unit: 'us' },
-    { label: 'GAIN', value: displayMetric(frame?.gain_db), unit: 'dB' },
+    { label: 'EXPOSURE', value: displayMetric(exposure), unit: 'us' },
+    { label: 'GAIN', value: displayMetric(gain === gainSetting?.max ? gainDisplayMax.value : gain), unit: 'dB' },
     { label: 'BANDWIDTH', value: frame?.bandwidth_mbps?.toFixed(1) ?? '--', unit: 'Mbps' },
     { label: 'SIZE', value: frame ? frame.width + ' x ' + frame.height : '-- x --' },
   ]

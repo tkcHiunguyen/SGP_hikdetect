@@ -3,9 +3,11 @@ import asyncio
 from fastapi import HTTPException, Response, WebSocket, WebSocketDisconnect
 
 from ...exceptions import AppError
-from .errors import CameraConflictError, CameraNotFoundError, RebootCleanupError
+from .errors import CameraConflictError, CameraNotFoundError, CameraParameterError, RebootCleanupError
 from .schemas import (
-    CameraConnectionStatus, CameraSummary, ConnectDeviceRequest, ConnectDeviceResponse, DeviceRequest, RebootDeviceRequest,
+    CameraConnectionStatus, CameraSummary, ConnectDeviceRequest, ConnectDeviceResponse, ConnectionId,
+    DeviceId, DeviceRequest, ImageQualityResponse, ImageQualityUpdateRequest, RebootDeviceRequest,
+    UserSetSaveRequest, UserSetSaveResponse,
 )
 from .service import camera_service
 
@@ -27,6 +29,32 @@ async def get_camera_connection_status(response: Response) -> CameraConnectionSt
         return await camera_service.connection_status()
     except (OSError, RuntimeError) as exc:
         raise HTTPException(status_code=503, detail="Camera connection status unavailable.") from exc
+
+
+async def get_camera_image_quality(
+    device_id: DeviceId, connection_id: ConnectionId, response: Response,
+) -> ImageQualityResponse:
+    """Read current values, limits and access from the requested camera session."""
+    response.headers["Cache-Control"] = "no-store"
+    try:
+        return await camera_service.image_quality(device_id, connection_id)
+    except CameraConflictError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    except (OSError, RuntimeError) as exc:
+        raise HTTPException(status_code=503, detail="Camera settings unavailable.") from exc
+
+
+async def update_camera_image_quality(request: ImageQualityUpdateRequest, response: Response) -> ImageQualityResponse:
+    """Write requested Image Quality nodes and return the confirmed camera values."""
+    response.headers["Cache-Control"] = "no-store"
+    try:
+        return await camera_service.update_image_quality(request)
+    except CameraConflictError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    except CameraParameterError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    except (OSError, RuntimeError) as exc:
+        raise HTTPException(status_code=503, detail="Camera settings could not be applied.") from exc
 
 
 async def connect_camera_device(request: ConnectDeviceRequest) -> ConnectDeviceResponse:
@@ -66,6 +94,16 @@ async def reboot_camera_device(request: RebootDeviceRequest) -> CameraConnection
         raise HTTPException(status_code=503, detail="Camera reboot could not be confirmed.") from exc
 
 
+async def save_camera_user_set(request: UserSetSaveRequest) -> UserSetSaveResponse:
+    """Persist the active settings in UserSet1 and make it the startup set."""
+    try:
+        return await camera_service.save_user_set(request)
+    except CameraConflictError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    except (OSError, RuntimeError) as exc:
+        raise HTTPException(status_code=503, detail="Saving UserSet1 could not be confirmed.") from exc
+
+
 async def _set_streaming(request: DeviceRequest, enabled: bool) -> CameraConnectionStatus:
     try:
         return await camera_service.set_streaming(request.device_id, enabled)
@@ -90,7 +128,7 @@ async def stream_camera_frames(websocket: WebSocket) -> None:
     if origin is not None and origin != f"{scheme}://{websocket.headers.get('host')}":
         await websocket.close(code=1008)
         return
-    stream = camera_service.current_stream()
+    stream = await camera_service.current_stream()
     await websocket.accept()
     if not stream or websocket.query_params.get("device_id") != stream.device_id:
         await websocket.close(code=1008)

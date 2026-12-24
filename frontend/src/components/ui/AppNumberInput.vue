@@ -1,60 +1,97 @@
 <script setup>
-import { useTemplateRef } from 'vue'
+import { computed, useTemplateRef } from 'vue'
 import AppButton from './AppButton.vue'
+import { useNumberStep } from './useNumberStep.js'
 
-const value = defineModel({ type: Number, required: true })
+const value = defineModel({ type: [Number, null], required: true })
+const emit = defineEmits(['commit'])
 
 const props = defineProps({
   label: { type: String, required: true },
   unit: String,
   min: Number,
   max: Number,
+  displayMax: Number,
   step: { type: Number, default: 1 },
+  increment: { type: Number, default: 1 },
+  precision: Number,
+  compact: Boolean,
   disabled: Boolean,
 })
 
 const input = useTemplateRef('input')
+// Display a nominal upper limit without rounding the model used for +/- and arrow keys.
+const displayValue = computed(() => {
+  if (props.displayMax != null && props.displayMax !== props.max && value.value === props.max) return props.displayMax
+  if (value.value === null || props.precision == null) return value.value
+  const rounded = Number(value.value.toFixed(props.precision))
+  return rounded < props.min || rounded > props.max ? value.value : rounded
+})
+const { handleIncrement, handleKeydown } = useNumberStep(value, props, displayValue)
 
-// Manual entry. Restore the last accepted value on invalid input.
-function handleChange(field) {
-  if (Number.isFinite(field.valueAsNumber) && field.validity.valid) {
+// Manual entry. An unchanged rounded display must not replace the precise device value.
+function isValidInput(field) {
+  const next = field.valueAsNumber
+  return Number.isFinite(next) && field.validity.valid
+    && (props.max == null || next <= props.max || (props.displayMax != null && next === props.displayMax))
+}
+
+function handleChange(field, commit = true) {
+  if (!props.disabled && isValidInput(field)) {
+    if (commit && field.valueAsNumber === displayValue.value) return
     value.value = field.valueAsNumber
+    if (commit) emit('commit')
   } else {
-    field.value = value.value
+    field.value = displayValue.value ?? ''
   }
 }
 
-// Decrease and Increase buttons use the input's native step and limits.
+// Enter confirms an existing +/- draft immediately without rounding an unchanged display value.
+function handleEnter(field) {
+  if (props.disabled) return
+  if (!isValidInput(field)) {
+    field.value = displayValue.value ?? ''
+    return
+  }
+  if (field.valueAsNumber !== displayValue.value) value.value = field.valueAsNumber
+  emit('commit')
+}
+
+// Use native step alignment when the device supplies a fixed increment.
 function handleStep(direction) {
+  if (props.disabled || !Number.isFinite(value.value)) return
+  if (props.step == null) return handleIncrement(direction)
   const field = input.value
   field.value = value.value
-  if (direction < 0) field.stepDown()
-  else field.stepUp()
-  handleChange(field)
+  field.stepUp(direction)
+  handleChange(field, false)
 }
 </script>
 
 <template>
-  <div class="flex min-w-0 items-center gap-1">
-    <AppButton variant="outline" icon-only :aria-label="'Decrease ' + label"
-      :disabled="disabled || value <= (props.min ?? -Infinity)" @click="handleStep(-1)">−</AppButton>
-    <label class="number-field flex min-w-0 flex-1 items-center gap-1">
+  <div class="flex min-w-0 items-center gap-[3px]">
+    <AppButton :variant="compact ? 'parameter' : 'outline'" icon-only :aria-label="'Decrease ' + label"
+      :disabled="disabled || !Number.isFinite(value) || value <= (props.min ?? -Infinity)" @click="handleStep(-1)">−</AppButton>
+    <label class="number-field flex min-w-0 flex-1 items-center gap-1" :class="{ compact }">
       <input
         ref="input"
-        class="min-w-0 flex-1 bg-transparent text-right tabular-nums"
+        class="min-w-0 flex-1 border-0 bg-transparent p-0 text-right"
         type="number"
         :aria-label="unit ? label + ' (' + unit + ')' : label"
-        :value="value"
+        :value="displayValue"
+        :placeholder="value === null ? '—' : undefined"
         :min="min"
-        :max="max"
-        :step="step"
+        :max="displayMax ?? max"
+        :step="step ?? 'any'"
         :disabled="disabled"
+        @keydown.enter="handleEnter($event.currentTarget)"
+        @keydown="handleKeydown"
         @change="handleChange($event.currentTarget)"
       />
       <span v-if="unit" aria-hidden="true">{{ unit }}</span>
     </label>
-    <AppButton variant="outline" icon-only :aria-label="'Increase ' + label"
-      :disabled="disabled || value >= (props.max ?? Infinity)" @click="handleStep(1)">+</AppButton>
+    <AppButton :variant="compact ? 'parameter' : 'outline'" icon-only :aria-label="'Increase ' + label"
+      :disabled="disabled || !Number.isFinite(value) || value >= (props.max ?? Infinity)" @click="handleStep(1)">+</AppButton>
   </div>
 </template>
 
@@ -66,7 +103,15 @@ function handleStep(direction) {
   border-radius: var(--hk-radius);
   font-size: .875rem;
 }
+.number-field.compact {
+  min-height: var(--hk-parameter-height);
+  padding-inline: 6px;
+  background: var(--hk-panel-bg);
+  color: var(--hk-accent-ink);
+  font-size: var(--hk-font-size-panel-body);
+  font-weight: 700;
+}
 .number-field:focus-within { outline: 2px solid var(--hk-accent-ink); }
-input { appearance: textfield; outline: none; }
+input { appearance: textfield; outline: none; font: inherit; font-variant-numeric: tabular-nums; color: inherit; }
 input::-webkit-inner-spin-button, input::-webkit-outer-spin-button { appearance: none; margin: 0; }
 </style>

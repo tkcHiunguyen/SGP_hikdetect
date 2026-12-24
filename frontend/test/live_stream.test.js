@@ -171,16 +171,22 @@ test('live header renders zero gain, bandwidth precision and missing readings', 
   })
   t.after(() => server.close())
   const { default: Metrics } = await server.ssrLoadModule('/src/features/stream/live_stream/components/StreamDisplayMetrics.vue')
-  async function render(frameInfo) {
-    const html = await renderToString(h(Metrics, { frameInfo }))
+  async function render(frameInfo, imageQuality) {
+    const html = await renderToString(h(Metrics, { frameInfo, imageQuality }))
     return html.replace(/<[^>]+>|&nbsp;/g, ' ').replace(/\s+/g, ' ').trim()
   }
 
+  const settings = { exposureUs: { value: 200 }, gainDb: { value: 0 }, frameRate: { value: 100 } }
+  assert.equal(await render(null, settings),
+    'FPS -- FRAME -- EXPOSURE 200 us GAIN 0 dB BANDWIDTH -- Mbps SIZE -- x --')
   const frame = { frame_index: 162, width: 1600, height: 1200 }
   assert.equal(await render({ ...frame, fps: 50.493, exposure_us: 1163, gain_db: 0, bandwidth_mbps: 783.36 }),
     'FPS 50.49 FRAME 162 EXPOSURE 1163 us GAIN 0 dB BANDWIDTH 783.4 Mbps SIZE 1600 x 1200')
+  const max = 23.981199264526367
+  assert.match(await render({ ...frame, fps: 49.99, exposure_us: 200.01, gain_db: max }, { gainDb: { max } }),
+    /FPS 49\.99 FRAME 162 EXPOSURE 200\.01 us GAIN 24 dB/)
   assert.match(await render({ ...frame, bandwidth_mbps: 768 }), /BANDWIDTH 768\.0 Mbps/)
-  assert.equal(await render({ ...frame, fps: null, exposure_us: null, gain_db: null, bandwidth_mbps: null }),
+  assert.equal(await render({ ...frame, fps: null, exposure_us: null, gain_db: null, bandwidth_mbps: null }, settings),
     'FPS -- FRAME 162 EXPOSURE -- us GAIN -- dB BANDWIDTH -- Mbps SIZE 1600 x 1200')
   assert.equal(await render(null), 'FPS -- FRAME -- EXPOSURE -- us GAIN -- dB BANDWIDTH -- Mbps SIZE -- x --')
 })
