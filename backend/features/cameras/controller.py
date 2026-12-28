@@ -5,8 +5,9 @@ from fastapi import HTTPException, Response, WebSocket, WebSocketDisconnect
 from ...exceptions import AppError
 from .errors import CameraConflictError, CameraNotFoundError, CameraParameterError, RebootCleanupError
 from .schemas import (
-    CameraConnectionStatus, CameraSummary, ConnectDeviceRequest, ConnectDeviceResponse, ConnectionId,
-    DeviceId, DeviceRequest, ImageQualityResponse, ImageQualityUpdateRequest, RebootDeviceRequest,
+    AutoExposureRequest, AutoExposureStatusResponse, CameraConnectionStatus, CameraSummary, ConnectDeviceRequest,
+    ConnectDeviceResponse, ConnectionId, DeviceId, DeviceRequest, ImageQualityResponse, ImageQualityUpdateRequest,
+    RebootDeviceRequest,
     UserSetSaveRequest, UserSetSaveResponse,
 )
 from .service import camera_service
@@ -55,6 +56,30 @@ async def update_camera_image_quality(request: ImageQualityUpdateRequest, respon
         raise HTTPException(status_code=422, detail=str(exc)) from exc
     except (OSError, RuntimeError) as exc:
         raise HTTPException(status_code=503, detail="Camera settings could not be applied.") from exc
+
+
+async def get_camera_auto_exposure(
+    device_id: DeviceId, connection_id: ConnectionId, response: Response,
+) -> AutoExposureStatusResponse:
+    """Read the state and latest sampled mean without reading SDK exposure nodes."""
+    response.headers["Cache-Control"] = "no-store"
+    try:
+        return await camera_service.auto_exposure_status(device_id, connection_id)
+    except CameraConflictError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    except (OSError, RuntimeError) as exc:
+        raise HTTPException(status_code=503, detail="Auto Exposure status unavailable.") from exc
+
+
+async def set_camera_auto_exposure(request: AutoExposureRequest, response: Response) -> AutoExposureStatusResponse:
+    """Configure the backend loop and return its confirmed status."""
+    response.headers["Cache-Control"] = "no-store"
+    try:
+        return await camera_service.set_auto_exposure(request)
+    except CameraConflictError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    except (OSError, RuntimeError) as exc:
+        raise HTTPException(status_code=503, detail="Auto Exposure could not be configured.") from exc
 
 
 async def connect_camera_device(request: ConnectDeviceRequest) -> ConnectDeviceResponse:

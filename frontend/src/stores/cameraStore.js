@@ -1,8 +1,8 @@
 import { defineStore } from 'pinia'
 import { computed, reactive, ref } from 'vue'
 import {
-  connectDevice, disconnectDevice, getImageQuality, isDeviceId, isImageQualityValue, rebootCamera,
-  saveCameraUserSet, scanDevices, setCameraStreaming, setImageQuality,
+  connectDevice, disconnectDevice, getAutoExposureStatus, getImageQuality, isDeviceId, isImageQualityValue, rebootCamera,
+  saveCameraUserSet, scanDevices, setAppAutoExposure, setCameraStreaming, setImageQuality,
 } from '../services/camera/cameraApi.js'
 
 const SCAN_COOLDOWN_MS = 5000
@@ -30,6 +30,9 @@ export const useCameraStore = defineStore('camera', () => {
   const connectedDeviceId = ref(null)
   const connectionId = ref(null)
   const imageQuality = ref({})
+  const appAutoExposure = ref(null)
+  const autoExposureWrite = ref(null)
+  let autoExposureRevision = 0
   const imageQualityDrafts = reactive({})
   const imageQualityPending = ref({})
   let qualityWrites = Promise.resolve()
@@ -39,7 +42,8 @@ export const useCameraStore = defineStore('camera', () => {
   const streamAction = ref(null)
   const connectionRevision = ref(0)
   const connectionBusy = computed(() => !!(
-    connectingDeviceId.value || disconnectingDeviceId.value || rebootingDeviceId.value || savingUserSet.value || streamAction.value
+    connectingDeviceId.value || disconnectingDeviceId.value || rebootingDeviceId.value || savingUserSet.value
+      || streamAction.value || autoExposureWrite.value
   ))
   // Keep Start, Stop and Apply from discarding edits, including the +/- debounce.
   const canToggleStream = computed(() => !!connectedDeviceId.value && !connectionBusy.value
@@ -67,14 +71,19 @@ export const useCameraStore = defineStore('camera', () => {
   }
 
   async function requestImageQuality() {
-    if (!connectedDeviceId.value || !connectionId.value || imageQualityLoading.value) return
+    const deviceId = connectedDeviceId.value
+    const id = connectionId.value
+    if (!deviceId || !id || imageQualityLoading.value) return
+    const revision = autoExposureRevision
     const read = new AbortController()
     imageQualityRead.value = read
     try {
-      const fields = await getImageQuality(connectedDeviceId.value, connectionId.value, read.signal)
-      if (!read.signal.aborted) imageQuality.value = fields
+      const result = await getImageQuality(deviceId, id, read.signal)
+      if (!read.signal.aborted && connectedDeviceId.value === deviceId && connectionId.value === id
+        && revision === autoExposureRevision) applyImageQuality(result)
     } catch (error) {
       if (read.signal.aborted) return
+      if (connectedDeviceId.value !== deviceId || connectionId.value !== id || revision !== autoExposureRevision) return
       imageQuality.value = {}
       console.log('[Camera] GET /api/camera/image-quality', error.message)
     } finally {
@@ -82,23 +91,91 @@ export const useCameraStore = defineStore('camera', () => {
     }
   }
 
+  // The Image Quality snapshot supersedes earlier Auto Exposure polls.
+  function applyImageQuality({ fields, appAutoExposure: status }) {
+    autoExposureRevision += 1
+    appAutoExposure.value = status
+    imageQuality.value = fields
+  }
+
+  // Apply a confirmed Auto Exposure change received from another browser tab.
+  function applyAutoExposureStatus(status) {
+    if (status?.deviceId !== connectedDeviceId.value || status.connectionId !== connectionId.value) return
+    autoExposureRevision += 1
+    const snapshot = { ...status }
+    delete snapshot.deviceId
+    delete snapshot.connectionId
+    appAutoExposure.value = snapshot
+  }
+
+  // Poll Mean Gray and refresh manual Exposure only when automatic control releases it.
+  async function requestAutoExposureStatus(signal) {
+    const id = connectionId.value
+    if (!id || !streaming.value || connectionBusy.value || signal?.aborted) return
+    const revision = autoExposureRevision
+    try {
+      const status = await getAutoExposureStatus(connectedDeviceId.value, id, signal)
+      if (signal?.aborted || connectionId.value !== id || !streaming.value || revision !== autoExposureRevision) return
+      const resumeManual = appAutoExposure.value?.enabled && !status.enabled
+      autoExposureRevision += 1
+      appAutoExposure.value = status
+      if (resumeManual) await requestImageQuality()
+    } catch (error) {
+      if (!signal?.aborted && connectionId.value === id && revision === autoExposureRevision) {
+        console.log('[Camera] GET /api/camera/auto-exposure', error.message)
+      }
+    }
+  }
+
+  // Auto Exposure switch and Target Gray updates are scoped to the current camera session.
+  async function requestAutoExposure(changes) {
+    const id = connectionId.value
+    if (!id || !canToggleStream.value || imageQualityLoading.value || !appAutoExposure.value) return
+    const write = new AbortController()
+    const revision = ++autoExposureRevision
+    autoExposureWrite.value = write
+    try {
+      const status = await setAppAutoExposure(connectedDeviceId.value, id, changes, write.signal)
+      if (autoExposureWrite.value !== write || revision !== autoExposureRevision) return
+      const resumeManual = !status.enabled && (changes.enabled === false || appAutoExposure.value?.enabled)
+      appAutoExposure.value = status
+      if (resumeManual || imageQualityLoading.value) {
+        cancelImageQualityRead()
+        void requestImageQuality()
+      }
+      return true
+    } catch (error) {
+      if (autoExposureWrite.value !== write) return
+      void requestImageQuality()
+      return error.status === 409 && typeof error.body?.detail === 'string'
+        ? error.body.detail : 'Auto Exposure could not be confirmed.'
+    } finally {
+      // Release the busy state only when this request still owns it.
+      if (autoExposureWrite.value === write) autoExposureWrite.value = null
+    }
+  }
+
+  function isExposureLocked(key) {
+    return key === 'exposureUs' && appAutoExposure.value?.enabled === true
+  }
+
   // Serialize manual edits because every response contains all three camera settings.
   function requestImageQualityChange(key, value) {
     const pending = imageQualityPending.value
     const setting = imageQuality.value[key]
     if (!connectionId.value || connectionBusy.value || imageQualityLoading.value || pending[key]
-      || !setting?.writable || value === setting.value || !isImageQualityValue(setting, value)) return
+      || isExposureLocked(key) || !setting?.writable || value === setting.value || !isImageQualityValue(setting, value)) return
     pending[key] = true
     qualityWrites = qualityWrites.then(async () => {
       if (pending !== imageQualityPending.value) return
       try {
         const current = imageQuality.value[key]
-        if (connectionBusy.value || !current?.writable || !isImageQualityValue(current, value)) return false
+        if (connectionBusy.value || isExposureLocked(key) || !current?.writable || !isImageQualityValue(current, value)) return false
         if (current.value === value) return true
         const updated = await setImageQuality(connectedDeviceId.value, connectionId.value, key, value)
         if (pending !== imageQualityPending.value) return
         cancelImageQualityRead()
-        imageQuality.value = updated
+        applyImageQuality(updated)
         return true
       } catch (error) {
         if (pending !== imageQualityPending.value) return
@@ -152,11 +229,17 @@ export const useCameraStore = defineStore('camera', () => {
     const nextStreaming = status.connected && status.streaming === true
     const changedSession = connectedDeviceId.value !== nextDeviceId || connectionId.value !== nextConnectionId
     if (changedSession || streaming.value !== nextStreaming) {
+      autoExposureRevision += 1
       cancelImageQualityRead()
       qualityWrites = Promise.resolve()
       imageQualityPending.value = {}
     }
-    if (changedSession) imageQuality.value = {}
+    if (changedSession) {
+      autoExposureWrite.value?.abort()
+      autoExposureWrite.value = null
+      appAutoExposure.value = null
+      imageQuality.value = {}
+    }
     connectedDeviceId.value = nextDeviceId
     connectionId.value = nextConnectionId
     streaming.value = nextStreaming
@@ -295,10 +378,15 @@ export const useCameraStore = defineStore('camera', () => {
     connectingDeviceId, disconnectingDeviceId, rebootingDeviceId, connectedDeviceId, streaming, streamAction,
     connectionId, connectionBusy, connectionState, canToggleStream,
     imageQuality, imageQualityDrafts, imageQualityLoading, imageQualityPending,
+    appAutoExposure, requestAutoExposure, requestAutoExposureStatus,
     selectedDevice, connectedDeviceSnapshot, hasScanned,
     requestDeviceScan, requestDeviceConnection, requestDeviceDisconnection, requestDeviceReboot, requestStreamToggle,
     canSaveUserSet, savingUserSet, requestUserSetSave,
     applyDevices, applyConnectionStatus, clearConnectionStatus, selectDevice,
+    applyAutoExposureStatus,
     requestImageQuality, requestImageQualityChange, cancelImageQualityRead,
   }
 })
+
+// Reload the running Pinia instance when this store changes in Vite.
+if (import.meta.hot) import.meta.hot.accept(() => window.location.reload())

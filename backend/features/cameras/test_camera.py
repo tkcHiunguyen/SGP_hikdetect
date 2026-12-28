@@ -16,13 +16,16 @@ from vendor.hikrobot_mvs.MvImport import CameraParams_header as camera_types
 from vendor.hikrobot_mvs.MvImport import MvErrorDefine_const as sdk_errors
 from ...socket import socket_server
 from . import controller, mvs, tasks
+from .auto_exposure import SAMPLE_FRAME_INTERVAL, AutoExposure
+from .events import camera_events
 from .router import camera_router
-from .schemas import CameraConnectionStatus, ConnectDeviceRequest
+from .schemas import AutoExposureStatusResponse, CameraConnectionStatus, ConnectDeviceRequest
 from .service import CameraService, camera_service
 from .stream_runtime import Frame
 
 OFFLINE = {"connected": False, "device_id": None, "connection_id": None, "streaming": False}
 QUALITY = {"exposure_us": 200, "gain_db": 2, "frame_rate": 60}
+AUTO_EXPOSURE_OFF = {"enabled": False, "target_gray": 110, "mean_gray": None, "exposure_us": None, "status": "off"}
 
 
 async def camera_request(payload=None, action=None, *, query=None):
@@ -139,7 +142,7 @@ class CameraConnectTests(unittest.IsolatedAsyncioTestCase):
         self.camera.MV_XML_GetNodeAccessMode.side_effect = read_access
         self.camera.MV_CC_GetEnumValue.side_effect = read_auto
         self.assertEqual(await camera_request(action="image-quality", query=session), (200, {
-            **session, "auto_exposure": True,
+            **session, "auto_exposure": True, "app_auto_exposure": AUTO_EXPOSURE_OFF,
             "exposure_us": {"value": 850.5, "min": 10, "max": 20000, "step": None, "writable": False},
             "gain_db": {"value": 0, "min": 0, "max": 24, "step": None, "writable": True},
             "frame_rate": {"value": 60, "min": 1, "max": 80, "step": None, "writable": True},
@@ -163,7 +166,8 @@ class CameraConnectTests(unittest.IsolatedAsyncioTestCase):
         self.camera.MV_XML_GetNodeAccessMode.side_effect = OSError()
         self.camera.MV_CC_GetEnumValue.return_value = sdk_errors.MV_E_SUPPORT
         self.assertEqual(await camera_request(action="image-quality", query=session), (200, {
-            **session, "auto_exposure": None, "exposure_us": None, "frame_rate": None,
+            **session, "auto_exposure": None, "app_auto_exposure": AUTO_EXPOSURE_OFF,
+            "exposure_us": None, "frame_rate": None,
             "gain_db": {"value": 2, "min": 0, "max": 24, "step": None, "writable": False},
         }))
         self.camera.MV_CC_GetFloatValue.side_effect = OSError()
@@ -254,6 +258,203 @@ class CameraConnectTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((await camera_request(action="image-quality", query=session))[0], 409)
         self.camera.MV_CC_GetFloatValue.assert_not_called()
         self.camera.MV_CC_GetEnumValue.assert_not_called()
+
+    async def test_auto_exposure_uses_full_mono_frame_and_releases_manual_control(self):
+        session = await self._connect(self.gige)
+        original_read = self.camera.MV_CC_GetEnumValue.side_effect
+
+        def read_enum(key, node):
+            if key == "PixelFormat":
+                node.nCurValue = camera_types.PixelType_Gvsp_Mono8
+                return 0
+            return original_read(key, node) if original_read else 0
+
+        self.camera.MV_CC_GetEnumValue.side_effect = read_enum
+        settings = dict(session, enabled=True, target_gray=110)
+        status, body = await camera_request(settings, "auto-exposure")
+        self.assertEqual(status, 200)
+        self.assertEqual(body["status"], "waiting")
+        self.camera.MV_CC_SetFloatValue.assert_not_called()
+        edit = dict(session, parameter="exposure_us", value=500)
+        self.assertEqual((await camera_request(edit, "image-quality"))[0], 409)
+
+        pixel_buffer = (ctypes.c_ubyte * 4)(40, 120, 120, 40)
+        frames = iter(range(1, 11))
+        finished = Event()
+
+        def read_frame(frame, timeout):
+            number = next(frames, None)
+            if number is None:
+                finished.set()
+                Event().wait(timeout / 1000)
+                return sdk_errors.MV_E_NODATA
+            frame.pBufAddr = pixel_buffer
+            info = frame.stFrameInfo
+            info.nWidth, info.nHeight, info.nFrameLen = 2, 2, 4
+            info.enPixelType, info.nFrameNum = camera_types.PixelType_Gvsp_Mono8, number
+            return 0
+
+        self.camera.MV_CC_GetImageBuffer.side_effect = read_frame
+        device = {"device_id": session["device_id"]}
+        self.assertEqual((await camera_request(device, "start-stream"))[0], 200)
+        self.assertTrue(await asyncio.to_thread(finished.wait, 2))
+        self.assertEqual(await camera_request(action="auto-exposure", query=session), (200, {
+            **session, "enabled": True, "target_gray": 110, "mean_gray": 80.0, "exposure_us": 220, "status": "adjusting",
+        }))
+        self.camera.MV_CC_SetFloatValue.assert_called_once_with("ExposureTime", 220)
+        save = dict(session, streaming=True, expected_image_quality=QUALITY)
+        status, saved = await camera_request(save, "user-set-save")
+        self.assertEqual(status, 200)
+        self.assertTrue(saved["streaming"])
+        self.camera.MV_CC_SetCommandValue.assert_called_once_with("UserSetSave")
+        _, restarted = await camera_request(action="auto-exposure", query=session)
+        self.assertTrue(restarted["enabled"])
+        self.assertEqual(restarted["target_gray"], 110)
+        self.assertEqual((await camera_request(device, "stop-stream"))[0], 200)
+        _, paused = await camera_request(action="auto-exposure", query=session)
+        self.assertEqual(paused, {
+            **session, "enabled": True, "target_gray": 110, "mean_gray": None, "exposure_us": None, "status": "waiting",
+        })
+        status, body = await camera_request(dict(settings, enabled=False), "auto-exposure")
+        self.assertEqual(status, 200)
+        self.assertEqual(body, {**session, **AUTO_EXPOSURE_OFF})
+        self.assertEqual((await camera_request(edit, "image-quality"))[0], 200)
+
+    def test_auto_exposure_lowers_bright_images_holds_target_and_respects_limits(self):
+        auto = AutoExposure(enabled=True)
+        for mean, exposure, minimum, maximum, expected in (
+            (220, 200, 50, 10000, (100, "adjusting")),
+            (114, 200, 50, 10000, (200, "stable")),
+            (4, 9000, 50, 9000, (9000, "limit")),
+            (253, 50, 50, 10000, (50, "limit")),
+            (240, 65, 50, 10000, (50, "adjusting")),
+        ):
+            with self.subTest(mean=mean, exposure=exposure):
+                self.assertEqual(auto.next_exposure(mean, exposure, minimum, maximum), expected)
+
+    async def test_auto_exposure_rejects_wrong_format_firmware_conflict_and_stale_session(self):
+        session = await self._connect(self.gige)
+        payload = dict(session, enabled=True, target_gray=110)
+        for changes in ({}, {"enabled": "true"}, {"target_gray": -1}, {"target_gray": 256},
+                        {"enabled": None, "target_gray": 110}, {"enabled": True, "target_gray": None}):
+            self.assertEqual((await camera_request(dict(session, **changes), "auto-exposure"))[0], 422)
+        stale = dict(payload, connection_id="0" * 32)
+        self.assertEqual((await camera_request(stale, "auto-exposure"))[0], 409)
+        self.camera.MV_CC_GetEnumValue.assert_not_called()
+
+        def read_enum(key, node):
+            node.nCurValue = camera_types.PixelType_Gvsp_RGB8_Packed if key == "PixelFormat" else 0
+            return 0
+
+        self.camera.MV_CC_GetEnumValue.side_effect = read_enum
+        self.assertEqual((await camera_request(payload, "auto-exposure"))[0], 409)
+        self.camera.MV_CC_GetEnumValue.side_effect = lambda _key, node: (
+            setattr(node, "nCurValue", camera_types.MV_EXPOSURE_AUTO_MODE_CONTINUOUS) or 0
+        )
+        self.assertEqual((await camera_request(payload, "auto-exposure"))[0], 409)
+        self.camera.MV_CC_SetEnumValueByString.assert_not_called()
+        self.camera.MV_CC_SetFloatValue.assert_not_called()
+        self.camera.MV_CC_SetCommandValue.assert_not_called()
+
+    async def test_auto_exposure_partial_updates_preserve_other_settings_and_off_needs_no_node_reads(self):
+        session = await self._connect(self.gige)
+        self.camera.MV_CC_GetEnumValue.side_effect = lambda key, node: (
+            setattr(node, "nCurValue", camera_types.PixelType_Gvsp_Mono8 if key == "PixelFormat" else 0) or 0
+        )
+        self.assertEqual(await camera_request(dict(session, enabled=True), "auto-exposure"), (
+            200, {**session, **AUTO_EXPOSURE_OFF, "enabled": True, "status": "waiting"},
+        ))
+        self.camera.MV_CC_GetFloatValue.reset_mock()
+        self.camera.MV_CC_GetFloatValue.side_effect = RuntimeError("Unavailable")
+        self.camera.MV_CC_GetEnumValue.reset_mock()
+        for target in (0, 255):
+            with self.subTest(target=target):
+                self.assertEqual(await camera_request(dict(session, target_gray=target), "auto-exposure"), (
+                    200, {**session, **AUTO_EXPOSURE_OFF, "enabled": True, "target_gray": target, "status": "waiting"},
+                ))
+        off = dict(session, enabled=False)
+        self.assertEqual((await camera_request(dict(off, connection_id="0" * 32), "auto-exposure"))[0], 409)
+        self.assertEqual(await camera_request(off, "auto-exposure"), (
+            200, {**session, **AUTO_EXPOSURE_OFF, "target_gray": 255},
+        ))
+        self.camera.MV_CC_GetFloatValue.assert_not_called()
+        self.camera.MV_CC_GetEnumValue.assert_not_called()
+        self.camera.MV_CC_SetFloatValue.assert_not_called()
+
+    async def test_auto_exposure_changes_are_broadcast_to_open_tabs(self):
+        session = await self._connect(self.gige)
+        self.camera.MV_CC_GetEnumValue.side_effect = lambda key, node: (
+            setattr(node, "nCurValue", camera_types.PixelType_Gvsp_Mono8 if key == "PixelFormat" else 0) or 0
+        )
+        with patch.object(controller.camera_service._events, "publish_auto_exposure", new_callable=AsyncMock) as publish:
+            status, body = await camera_request(dict(session, enabled=True, target_gray=128), "auto-exposure")
+        self.assertEqual(status, 200)
+        publish.assert_awaited_once()
+        self.assertEqual(publish.await_args.args[0].model_dump(), body)
+
+    async def test_auto_exposure_skips_identical_writes_after_camera_rounding(self):
+        session = await self._connect(self.gige)
+        active = mvs._confirmed_camera(**session)
+        active.auto_exposure = AutoExposure(enabled=True)
+        self.camera.MV_CC_GetFloatValue.side_effect = lambda _key, node: (
+            setattr(node, "fCurValue", 50) or setattr(node, "fMin", 45) or setattr(node, "fMax", 10000) or 0
+        )
+        self.camera.MV_CC_SetFloatValue.side_effect = None
+        self.camera.MV_CC_SetFloatValue.return_value = 0
+        worker = Mock()
+        worker.submit.side_effect = lambda sample: mvs._adjust_auto_exposure(
+            active, camera_types, sample[1], sample[0],
+        )
+        for cycle, (gray, writes) in enumerate(((104, 1), (104, 1), (104, 1), (100, 2)), 1):
+            active.auto_exposure.frames = cycle * SAMPLE_FRAME_INTERVAL - 1
+            mvs._submit_auto_exposure_sample(active, worker, Frame(0, 0, 1, 1, "mono8", bytes([gray])))
+            self.assertEqual(active.auto_exposure.status, "unchanged")
+            self.assertEqual(active.auto_exposure.exposure_us, 50)
+            self.assertEqual(self.camera.MV_CC_SetFloatValue.call_count, writes)
+
+    async def test_auto_exposure_worker_does_not_block_frame_publication(self):
+        started = Event()
+        release = Event()
+        processed = []
+
+        def process(frame):
+            processed.append(frame.frame_index)
+            started.set()
+            release.wait(1)
+
+        worker = mvs._AutoExposureWorker(process)
+        worker.start()
+        worker.submit(Frame(1, 0, 1, 1, "mono8", bytes([1])))
+        self.assertTrue(started.wait(1))
+        numbers = iter((2, 3))
+        finished = Event()
+
+        def read(ready):
+            number = next(numbers, None)
+            if number is None:
+                finished.set()
+                Event().wait(0.01)
+                return None
+            frame = Frame(number, 0, 1, 1, "mono8", bytes([number]))
+            worker.submit(frame)
+            return frame
+
+        runtime = mvs.StreamRuntime("test", read)
+        try:
+            runtime.start()
+            self.assertTrue(await asyncio.to_thread(finished.wait, 1))
+            revision, _ = runtime.wait_next(0)
+            self.assertGreaterEqual(revision, 2)
+            release.set()
+            for _ in range(100):
+                if len(processed) == 2:
+                    break
+                await asyncio.sleep(0.01)
+            self.assertEqual(processed, [1, 3])
+        finally:
+            runtime.stop()
+            release.set()
+            worker.stop()
 
     async def test_latest_only_acquisition_releases_buffers_and_preserves_connection_on_stop(self):
         request = {"device_id": self.gige["device_id"]}
@@ -1149,6 +1350,29 @@ class CameraApiTests(unittest.IsolatedAsyncioTestCase):
                 call("camera-devices", [], to="new-tab"),
                 call("camera-connection", OFFLINE, to="new-tab"),
             ])
+
+    async def test_socket_join_replays_auto_exposure_for_the_current_connection(self):
+        online = {
+            "connected": True, "device_id": "USB3:serial:TEST",
+            "connection_id": "a" * 32, "streaming": True,
+        }
+        auto = AutoExposureStatusResponse(
+            device_id=online["device_id"], connection_id=online["connection_id"],
+            enabled=True, target_gray=120, mean_gray=118.5, exposure_us=429, status="stable",
+        )
+        camera_events.reset()
+        self.addCleanup(camera_events.reset)
+        await camera_events.publish_auto_exposure(auto)
+        with (
+            patch.object(camera_service, "connection_status", new=AsyncMock(return_value=CameraConnectionStatus(**online))),
+            patch.object(camera_service, "current_devices", return_value=None),
+            patch.object(socket_server, "emit", new_callable=AsyncMock) as emit,
+        ):
+            await socket_server.handlers["/"]["connect"]("new-tab", {})
+        self.assertEqual(emit.await_args_list, [
+            call("camera-connection", online, to=None),
+            call("camera-auto-exposure", auto.model_dump(), to="new-tab"),
+        ])
 
     async def test_validation_does_not_echo_request_values(self):
         with self.assertLogs("uvicorn.hik", level="WARNING"):

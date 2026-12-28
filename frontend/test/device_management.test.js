@@ -21,6 +21,7 @@ function openDeviceList(t) {
     store.applyDevices,
     store.applyConnectionStatus,
     store.clearConnectionStatus,
+    store.applyAutoExposureStatus,
   )
   const scope = effectScope()
   const scan = scope.run(() => useDeviceScan(store))
@@ -115,6 +116,24 @@ test('HTTP and socket use the backend device_id and never infer an explicit null
   assert.equal(log.mock.callCount(), 4)
   socket.emit('camera-devices', [{ ...camera, device_id: 'x'.repeat(128) }])
   assert.equal(store.devices[0].device_id, 'x'.repeat(128))
+})
+
+test('Auto Exposure changes from another tab update only the active camera session', t => {
+  const { store, socket } = openDeviceList(t)
+  const session = { device_id: 'GigE:mac:AA', connection_id: 'a'.repeat(32), connected: true, streaming: true }
+  store.applyConnectionStatus(session)
+  socket.emit('camera-auto-exposure', {
+    device_id: session.device_id, connection_id: session.connection_id,
+    enabled: true, target_gray: 128, mean_gray: 110.5, exposure_us: 250, status: 'adjusting',
+  })
+  assert.deepEqual(store.appAutoExposure, {
+    enabled: true, targetGray: 128, meanGray: 110.5, exposureUs: 250, status: 'adjusting',
+  })
+  socket.emit('camera-auto-exposure', {
+    device_id: session.device_id, connection_id: 'b'.repeat(32),
+    enabled: false, target_gray: 10, mean_gray: null, exposure_us: null, status: 'off',
+  })
+  assert.equal(store.appAutoExposure.enabled, true)
 })
 
 const gige = {

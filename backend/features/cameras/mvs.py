@@ -5,16 +5,19 @@ import logging
 import math
 import time
 from collections import Counter
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from ipaddress import IPv4Address
 from pathlib import Path
 from threading import Event, Lock
 from uuid import uuid4
 
+from .auto_exposure import (
+    MAX_EXPOSURE_US, MIN_EXPOSURE_US, SAMPLE_FRAME_INTERVAL, AutoExposure, AutoExposureWorker as _AutoExposureWorker,
+)
 from .errors import CameraParameterError, MvsCleanupError, RebootCleanupError
 from .schemas import (
-    CameraConnectionStatus, CameraParameter, CameraSummary, ImageQualityResponse, ImageQualityUpdateRequest,
-    UserSetSaveRequest, UserSetSaveResponse,
+    AutoExposureRequest, AutoExposureStatusResponse, CameraConnectionStatus, CameraParameter, CameraSummary,
+    ImageQualityResponse, ImageQualityUpdateRequest, UserSetSaveRequest, UserSetSaveResponse,
 )
 from .stream_runtime import Frame, StreamRuntime
 
@@ -41,6 +44,8 @@ class _OpenCamera:
     original_packet_size: int | None = None
     optimal_packet_size: int | None = None
     packet_restore_pending: bool = False
+    auto_exposure: AutoExposure = field(default_factory=AutoExposure)
+    auto_exposure_worker: _AutoExposureWorker | None = field(default=None, init=False, repr=False)
 
     @property
     def _packet_file(self) -> Path:
@@ -230,9 +235,18 @@ def current_stream() -> StreamRuntime | None:
 
 def _stop_grabbing_locked(active: _OpenCamera) -> None:
     global _grabbing, _stream
+    had_stream = _stream is not None
     if _stream is not None:
         _stream.stop()
         _stream = None
+    if active.auto_exposure_worker is not None:
+        active.auto_exposure_worker.stop()
+        active.auto_exposure_worker = None
+    if had_stream:
+        with _node_lock:
+            auto = active.auto_exposure
+            if auto.enabled:
+                active.auto_exposure = AutoExposure(enabled=True, target_gray=auto.target_gray, status="waiting")
     if _grabbing:
         result = int(active.camera.MV_CC_StopGrabbing()) & 0xFFFFFFFF
         if result != _get_sdk().MV_E_CALLORDER:  # Already stopped after transport loss.
@@ -392,7 +406,7 @@ def _read_image_quality(active: _OpenCamera, sdk) -> ImageQualityResponse:
         raise RuntimeError("No Image Quality nodes available")
     return ImageQualityResponse(
         device_id=active.device_id, connection_id=active.connection_id,
-        auto_exposure=_read_auto_exposure(active.camera, sdk), **fields,
+        auto_exposure=_read_auto_exposure(active.camera, sdk), app_auto_exposure=active.auto_exposure.snapshot(), **fields,
     )
 
 
@@ -414,7 +428,9 @@ def set_image_quality(request: ImageQualityUpdateRequest) -> ImageQualityRespons
             current = _read_parameter(camera, sdk, key)
             if current is None:
                 raise RuntimeError(f"{key} unavailable")
-            if not current.writable or (key == "ExposureTime" and _read_auto_exposure(camera, sdk)):
+            if not current.writable or (key == "ExposureTime" and (
+                active.auto_exposure.enabled or _read_auto_exposure(camera, sdk)
+            )):
                 raise ValueError(f"{key} is locked")
             if not current.min <= request.value <= current.max:
                 raise CameraParameterError(f"{key} must be between {current.min:g} and {current.max:g}")
@@ -424,6 +440,110 @@ def set_image_quality(request: ImageQualityUpdateRequest) -> ImageQualityRespons
             if getattr(result, request.parameter) is None:
                 raise RuntimeError(f"Could not confirm {key}")
             return result
+
+
+def _auto_exposure_status(active: _OpenCamera) -> AutoExposureStatusResponse:
+    return AutoExposureStatusResponse(
+        device_id=active.device_id, connection_id=active.connection_id, **active.auto_exposure.snapshot().model_dump(),
+    )
+
+
+def auto_exposure_status(device_id: str, connection_id: str) -> AutoExposureStatusResponse:
+    with _sdk_lock:
+        active = _confirmed_camera(device_id, connection_id)
+        with _node_lock:
+            return _auto_exposure_status(active)
+
+
+def set_auto_exposure(request: AutoExposureRequest) -> AutoExposureStatusResponse:
+    with _sdk_lock:
+        active = _confirmed_camera(request.device_id, request.connection_id)
+        with _node_lock:
+            auto = active.auto_exposure
+            enabled = auto.enabled if request.enabled is None else request.enabled
+            target = auto.target_gray if request.target_gray is None else request.target_gray
+            if request.enabled is True:
+                sdk = _get_sdk()
+                if _read_auto_exposure(active.camera, sdk) is not False:
+                    raise ValueError("Camera ExposureAuto must be Off before enabling app Auto Exposure.")
+                pixel_format = sdk.MVCC_ENUMVALUE()
+                _check(active.camera.MV_CC_GetEnumValue("PixelFormat", pixel_format), "Read PixelFormat")
+                if pixel_format.nCurValue != sdk.PixelType_Gvsp_Mono8:
+                    raise ValueError("App Auto Exposure requires Mono8.")
+                node = _read_parameter(active.camera, sdk, "ExposureTime")
+                if not node or not node.writable or max(node.min, MIN_EXPOSURE_US) >= min(node.max, MAX_EXPOSURE_US):
+                    raise ValueError("ExposureTime is unavailable or locked for app Auto Exposure.")
+            if auto.enabled != enabled or auto.target_gray != target or (
+                request.enabled is False and auto.status != "off"
+            ):
+                active.auto_exposure = AutoExposure(
+                    enabled=enabled, target_gray=target, status="waiting" if enabled else "off",
+                )
+            return _auto_exposure_status(active)
+
+
+def _submit_auto_exposure_sample(active: _OpenCamera, worker: _AutoExposureWorker, frame: Frame) -> None:
+    """Queue every Nth frame while keeping camera acquisition non-blocking."""
+    if not _node_lock.acquire(blocking=False):
+        return
+    try:
+        auto = active.auto_exposure
+        if not auto.enabled:
+            return
+        auto.frames += 1
+        if auto.frames % SAMPLE_FRAME_INTERVAL:
+            return
+    finally:
+        _node_lock.release()
+    worker.submit((auto, frame))
+
+
+def _adjust_auto_exposure(active: _OpenCamera, sdk, frame: Frame, expected_auto: AutoExposure | None = None) -> None:
+    auto = expected_auto
+    if auto is None:
+        with _node_lock:
+            auto = active.auto_exposure
+            if not auto.enabled:
+                return
+    mean = sum(frame.pixels) / len(frame.pixels) if frame.pixel_format == "mono8" else None
+    with _node_lock:
+        if auto is not active.auto_exposure or not auto.enabled:
+            return
+        auto.mean_gray = mean
+        if mean is None:
+            auto.enabled = False
+            auto.status = "unsupported_format"
+            return
+        try:
+            if _read_auto_exposure(active.camera, sdk) is not False:
+                raise RuntimeError("Camera ExposureAuto is not confirmed Off")
+            node = _read_parameter(active.camera, sdk, "ExposureTime")
+            if not node or not node.writable:
+                raise RuntimeError("ExposureTime is unavailable or locked")
+            auto.exposure_us = node.value
+            minimum, maximum = max(node.min, MIN_EXPOSURE_US), min(node.max, MAX_EXPOSURE_US)
+            if minimum >= maximum:
+                raise RuntimeError("ExposureTime has no adjustable range")
+            requested, auto.status = auto.next_exposure(mean, node.value, minimum, maximum)
+            if auto.status != "adjusting":
+                return
+            requested = ctypes.c_float(requested).value
+            write = (node.value, requested)
+            if requested == node.value or write == auto.unchanged_write:
+                auto.status = "unchanged"
+                return
+            _check(active.camera.MV_CC_SetFloatValue("ExposureTime", requested), "Set ExposureTime")
+            confirmed = _read_float(active.camera, sdk, "ExposureTime")
+            if confirmed is None:
+                raise RuntimeError("Could not confirm ExposureTime")
+            auto.exposure_us = confirmed
+            auto.unchanged_write = write if confirmed == node.value else None
+            if auto.unchanged_write:
+                auto.status = "unchanged"
+        except (OSError, RuntimeError) as exc:
+            logger.warning("App Auto Exposure stopped (%s).", exc)
+            auto.enabled = False
+            auto.status = "error"
 
 
 @dataclass(slots=True)
@@ -519,9 +639,21 @@ def _start_stream_locked(active: _OpenCamera) -> None:
     sdk = _get_sdk()
     _check(camera.MV_CC_SetGrabStrategy(sdk.MV_GrabStrategy_LatestImagesOnly), "MV_CC_SetGrabStrategy")
     metrics = _CameraMetrics()
-    session = StreamRuntime(active.device_id, lambda ready: _read_latest(camera, sdk, metrics, ready))
+    auto_worker = _AutoExposureWorker(
+        lambda sample: _adjust_auto_exposure(active, sdk, sample[1], sample[0]),
+    )
+
+    def read_frame(ready: Event) -> Frame | None:
+        frame = _read_latest(camera, sdk, metrics, ready)
+        if frame is not None:
+            _submit_auto_exposure_sample(active, auto_worker, frame)
+        return frame
+
+    session = StreamRuntime(active.device_id, read_frame)
+    active.auto_exposure_worker = auto_worker
     active.use_stream_packet_size()
     try:
+        auto_worker.start()
         _check(camera.MV_CC_StartGrabbing(), "MV_CC_StartGrabbing")
         _grabbing = True
         session.start()
@@ -562,7 +694,9 @@ def save_user_set(request: UserSetSaveRequest) -> UserSetSaveResponse:
             quality = _read_image_quality(active, _get_sdk())
         for name, expected in request.expected_image_quality:
             node = getattr(quality, name)
-            if name == "exposure_us" and quality.auto_exposure:
+            if name == "exposure_us" and (
+                quality.auto_exposure or (request.streaming and quality.app_auto_exposure.enabled)
+            ):
                 continue  # Auto exposure varies between frames.
             if (node.value if node else None) != expected:
                 raise ValueError("Image Quality changed. Review the new settings and confirm again.")

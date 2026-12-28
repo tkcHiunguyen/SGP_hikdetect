@@ -13,6 +13,7 @@ const stopListening = listenForCameraEvents(
   cameras.applyDevices,
   cameras.applyConnectionStatus,
   cameras.clearConnectionStatus,
+  cameras.applyAutoExposureStatus,
 )
 socket.connect()
 onScopeDispose(() => {

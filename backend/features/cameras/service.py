@@ -8,8 +8,8 @@ from . import mvs
 from .events import CameraEventPublisher, camera_events
 from .errors import CameraConflictError, CameraNotFoundError
 from .schemas import (
-    CameraConnectionStatus, CameraSummary, ConnectDeviceRequest, ImageQualityResponse, ImageQualityUpdateRequest,
-    UserSetSaveRequest, UserSetSaveResponse,
+    AutoExposureRequest, AutoExposureStatusResponse, CameraConnectionStatus, CameraSummary, ConnectDeviceRequest,
+    ImageQualityResponse, ImageQualityUpdateRequest, UserSetSaveRequest, UserSetSaveResponse,
 )
 from .stream_runtime import StreamRuntime
 
@@ -60,6 +60,22 @@ class CameraService:
                 return await asyncio.to_thread(mvs.set_image_quality, request)
             except ValueError as exc:
                 raise CameraConflictError(str(exc)) from exc
+
+    async def auto_exposure_status(self, device_id: str, connection_id: str) -> AutoExposureStatusResponse:
+        async with self._device_lock:
+            try:
+                return await asyncio.to_thread(mvs.auto_exposure_status, device_id, connection_id)
+            except ValueError as exc:
+                raise CameraConflictError(str(exc)) from exc
+
+    async def set_auto_exposure(self, request: AutoExposureRequest) -> AutoExposureStatusResponse:
+        async with self._device_lock:
+            try:
+                status = await asyncio.to_thread(mvs.set_auto_exposure, request)
+            except ValueError as exc:
+                raise CameraConflictError(str(exc)) from exc
+            await self._events.publish_auto_exposure(status)
+            return status
 
     async def refresh_connection_status(self) -> CameraConnectionStatus:
         async with self._device_lock:

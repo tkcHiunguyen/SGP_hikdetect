@@ -59,13 +59,16 @@ export function useImageQuality(cameras) {
   })
 
   const gainDisplayMax = useGainDisplay(() => cameras.imageQuality.gainDb)
+  // Show the latest Auto Exposure reading and disable manual Exposure while it runs.
   const fields = computed(() => IMAGE_QUALITY_FIELDS.map(definition => {
     const { key } = definition
     const setting = cameras.imageQuality[key]
-    const { min = 0, max = 0, step = null, value: confirmed = null, writable = false } = setting ?? {}
+    const { min = 0, max = 0, step = null, value: confirmed = null } = setting ?? {}
+    const automatic = key === 'exposureUs' && cameras.appAutoExposure?.enabled
+    const writable = setting?.writable && !automatic
     const pending = cameras.imageQualityPending[key] === true
     const { sliderMin, sliderMax } = sliderRange(definition.range, min, max, step)
-    const value = drafts[key] ?? confirmed
+    const value = drafts[key] ?? (automatic && cameras.streaming ? cameras.appAutoExposure.exposureUs : null) ?? confirmed
     const displayMax = key === 'gainDb' && setting ? gainDisplayMax.value : max
     return {
       ...definition, min, max, step, confirmed, writable, pending, value, sliderMin, sliderMax,
@@ -77,7 +80,7 @@ export function useImageQuality(cameras) {
   }))
 
   // Keep edits across refreshes until confirmed, invalidated or disconnected.
-  watch(() => cameras.imageQuality, () => {
+  watch([() => cameras.imageQuality, () => cameras.appAutoExposure?.enabled], () => {
     for (const field of fields.value) {
       if (field.dirty && (!field.writable || field.value === field.confirmed || !isImageQualityValue(field, field.value))) {
         delete drafts[field.key]

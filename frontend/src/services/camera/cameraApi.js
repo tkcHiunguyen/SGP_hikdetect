@@ -26,6 +26,69 @@ function isConnectionId(id) {
   return typeof id === 'string' && /^[0-9a-f]{32}$/.test(id)
 }
 
+const AUTO_EXPOSURE_STATES = new Set([
+  'off', 'waiting', 'adjusting', 'stable', 'limit', 'unchanged', 'unsupported_format', 'error',
+])
+
+function isGrayTarget(value) {
+  return Number.isInteger(value) && value >= 0 && value <= 255
+}
+
+// Read the backend exposure loop separately from the camera firmware flag.
+function readAutoExposure(data) {
+  const { enabled, target_gray: targetGray, mean_gray: meanGray, exposure_us: exposureUs, status } = data ?? {}
+  if (typeof enabled !== 'boolean' || !isGrayTarget(targetGray) || !AUTO_EXPOSURE_STATES.has(status)
+    || (meanGray !== null && (!Number.isFinite(meanGray) || meanGray < 0 || meanGray > 255))
+    || (exposureUs !== null && (!Number.isFinite(exposureUs) || exposureUs < 0))) {
+    throw new SyntaxError('Invalid Auto Exposure status')
+  }
+  return { enabled, targetGray, meanGray, exposureUs, status }
+}
+
+function readAutoExposureResponse(data, deviceId, connectionId) {
+  if (data?.device_id !== deviceId || data.connection_id !== connectionId) {
+    throw new SyntaxError('Invalid Auto Exposure session')
+  }
+  return readAutoExposure(data)
+}
+
+// Socket.IO carries the same session-bound shape as the HTTP response.
+export function readAutoExposureEvent(data) {
+  if (!isDeviceId(data?.device_id) || !isConnectionId(data?.connection_id)) {
+    throw new SyntaxError('Invalid Auto Exposure session')
+  }
+  return {
+    deviceId: data.device_id,
+    connectionId: data.connection_id,
+    ...readAutoExposureResponse(data, data.device_id, data.connection_id),
+  }
+}
+
+// Auto Exposure reads and partial writes verify the same session-bound response.
+export async function getAutoExposureStatus(deviceId, connectionId, signal) {
+  if (!isDeviceId(deviceId) || !isConnectionId(connectionId)) throw new SyntaxError('Invalid camera session')
+  const query = new URLSearchParams({ device_id: deviceId, connection_id: connectionId })
+  const timeout = AbortSignal.timeout(REQUEST_TIMEOUT_SECONDS * 1000)
+  const data = await getJson('/api/camera/auto-exposure?' + query, signal ? AbortSignal.any([signal, timeout]) : timeout)
+  return readAutoExposureResponse(data, deviceId, connectionId)
+}
+
+export async function setAppAutoExposure(deviceId, connectionId, { enabled, targetGray }, signal) {
+  if (!isDeviceId(deviceId) || !isConnectionId(connectionId) || (enabled === undefined && targetGray === undefined)
+    || (enabled !== undefined && typeof enabled !== 'boolean') || (targetGray !== undefined && !isGrayTarget(targetGray))) {
+    throw new SyntaxError('Invalid Auto Exposure settings')
+  }
+  const timeout = AbortSignal.timeout(REQUEST_TIMEOUT_SECONDS * 1000)
+  const data = await postJson('/api/camera/auto-exposure', {
+    device_id: deviceId, connection_id: connectionId, enabled, target_gray: targetGray,
+  }, AbortSignal.any([signal, timeout]))
+  const result = readAutoExposureResponse(data, deviceId, connectionId)
+  if ((enabled !== undefined && result.enabled !== enabled) || (targetGray !== undefined && result.targetGray !== targetGray)) {
+    throw new SyntaxError('Missing Auto Exposure confirmation')
+  }
+  return result
+}
+
 // HTTP and Socket.IO must agree on the session that owns a live camera.
 export function isConnectionStatus(status) {
   return typeof status?.connected === 'boolean' && typeof status.streaming === 'boolean'
@@ -75,9 +138,9 @@ export async function setImageQuality(deviceId, connectionId, key, value) {
   const data = await postJson('/api/camera/image-quality', {
     device_id: deviceId, connection_id: connectionId, parameter: QUALITY_PARAMETERS[key], value,
   }, AbortSignal.timeout(REQUEST_TIMEOUT_SECONDS * 1000))
-  const fields = readImageQuality(data, deviceId, connectionId)
-  if (!fields[key]) throw new SyntaxError('Missing Image Quality confirmation')
-  return fields
+  const result = readImageQuality(data, deviceId, connectionId)
+  if (!result.fields[key]) throw new SyntaxError('Missing Image Quality confirmation')
+  return result
 }
 
 function readImageQuality(data, deviceId, connectionId) {
@@ -87,7 +150,10 @@ function readImageQuality(data, deviceId, connectionId) {
   }
   const exposureUs = readParameter(data.exposure_us)
   if (exposureUs && data.auto_exposure) exposureUs.writable = false
-  return { exposureUs, gainDb: readParameter(data.gain_db), frameRate: readParameter(data.frame_rate) }
+  return {
+    fields: { exposureUs, gainDb: readParameter(data.gain_db), frameRate: readParameter(data.frame_rate) },
+    appAutoExposure: data.app_auto_exposure === undefined ? null : readAutoExposure(data.app_auto_exposure),
+  }
 }
 
 // Persist the confirmed camera configuration in UserSet1 and select it at startup.

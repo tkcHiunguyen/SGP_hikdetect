@@ -1,9 +1,9 @@
 from fastapi import APIRouter
 
 from .controller import (
-    connect_camera_device, disconnect_camera_device, get_camera_connection_status, get_camera_image_quality,
-    reboot_camera_device, save_camera_user_set, scan_camera_devices, start_camera_stream, stop_camera_stream,
-    stream_camera_frames, update_camera_image_quality,
+    connect_camera_device, disconnect_camera_device, get_camera_auto_exposure, get_camera_connection_status,
+    get_camera_image_quality, reboot_camera_device, save_camera_user_set, scan_camera_devices,
+    set_camera_auto_exposure, start_camera_stream, stop_camera_stream, stream_camera_frames, update_camera_image_quality,
 )
 from .schemas import CameraConnectionStatus, ConnectDeviceResponse
 
@@ -39,6 +39,21 @@ camera_router.post(
         503: {"description": "Camera settings could not be applied"},
     },
 )(update_camera_image_quality)
+camera_router.get(
+    "/auto-exposure",
+    operation_id="get_camera_auto_exposure",
+    summary="Read app Auto Exposure and latest measured Mono8 mean",
+)(get_camera_auto_exposure)
+camera_router.post(
+    "/auto-exposure",
+    operation_id="set_camera_auto_exposure",
+    summary="Update app Auto Exposure settings for the active camera connection",
+    responses={
+        409: {"description": "Camera session changed, Mono8 unavailable or exposure is locked"},
+        422: {"description": "Missing or invalid Auto Exposure setting"},
+        503: {"description": "Auto Exposure could not be configured"},
+    },
+)(set_camera_auto_exposure)
 camera_router.post(
     "/connect-device",
     operation_id="connect_camera_device",

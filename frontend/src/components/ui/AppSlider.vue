@@ -12,6 +12,7 @@ const props = defineProps({
   step: { type: Number, default: 1 },
   increment: { type: Number, default: 1 },
   disabled: Boolean,
+  grayscale: Boolean,
 })
 
 const { handleKeydown } = useNumberStep(value, props)
@@ -59,6 +60,7 @@ function handleInput(event) {
   <input
     class="app-slider m-0 block w-full min-w-0 cursor-pointer disabled:cursor-not-allowed"
     :style="{ '--app-slider-fill': fill }"
+    :data-grayscale="grayscale || undefined"
     type="range"
     :aria-label="label"
     :min="rangeMin"
@@ -87,6 +89,11 @@ function handleInput(event) {
 .app-slider:enabled:hover { color: var(--hk-primary); }
 .app-slider:enabled:active { --thumb-scale: 1.16; --thumb-shadow: 0 0 0 3px var(--hk-selected); }
 .app-slider:disabled { color: var(--hk-text-muted); opacity: .55; }
+
+.app-slider[data-grayscale] {
+  background: linear-gradient(to right, var(--hk-black), var(--hk-white))
+              center / calc(100% - 8px) 6px no-repeat;
+}
 
 .app-slider::-webkit-slider-thumb {
   appearance: none;

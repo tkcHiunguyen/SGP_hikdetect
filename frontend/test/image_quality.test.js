@@ -5,7 +5,7 @@ import { createPinia, disposePinia } from 'pinia'
 import { effectScope, nextTick, ref } from 'vue'
 import { useNumberStep } from '../src/components/ui/useNumberStep.js'
 import { useCameraStore } from '../src/stores/cameraStore.js'
-import { useImageQuality } from '../src/features/stream/camera_settings/useImageQuality.js'
+import { useImageQuality } from '../src/features/stream/camera_control/useImageQuality.js'
 
 const session = { connected: true, streaming: false, device_id: 'USB3:A & B', connection_id: 'a'.repeat(32) }
 const settings = {
@@ -59,6 +59,125 @@ test('Image Quality loads the connected camera once per session and acquisition 
   assert.equal(fields.value[1].displayMax, 24)
   assert.equal(canSetValue(fields.value[1], 24), true)
   assert.equal(canSetValue(fields.value[1], 12), true)
+})
+
+test('App Auto Exposure updates one field, locks manual Exposure and ignores an older status after disabling', async t => {
+  const { store, fetch, fields } = openControls(t)
+  const off = { enabled: false, target_gray: 110, mean_gray: null, exposure_us: null, status: 'off' }
+  const on = { ...off, enabled: true, status: 'waiting' }
+  const observed = { ...on, mean_gray: 116, exposure_us: 250, status: 'adjusting' }
+  const stopped = { ...settings, app_auto_exposure: off }
+  fetch.mock.mockImplementationOnce(() => Response.json(stopped))
+  store.applyConnectionStatus({ ...session, streaming: true })
+  await settle()
+  assert.equal(store.appAutoExposure.targetGray, 110)
+  fetch.mock.mockImplementationOnce(() => Response.json({ ...session, ...on }))
+  assert.equal(await store.requestAutoExposure({ enabled: true }), true)
+  assert.deepEqual(JSON.parse(fetch.mock.calls[1].arguments[1].body), {
+    device_id: session.device_id, connection_id: session.connection_id, enabled: true,
+  })
+  assert.equal(fields.value[0].canEdit, false)
+  assert.equal(fields.value[1].canEdit, true)
+  await store.requestImageQualityChange('exposureUs', 500)
+  assert.equal(fetch.mock.callCount(), 2)
+
+  fetch.mock.mockImplementationOnce(() => Response.json({ ...session, ...on, target_gray: 125 }))
+  assert.equal(await store.requestAutoExposure({ targetGray: 125 }), true)
+  assert.deepEqual(JSON.parse(fetch.mock.calls[2].arguments[1].body), {
+    device_id: session.device_id, connection_id: session.connection_id, target_gray: 125,
+  })
+  fetch.mock.mockImplementationOnce(() => Response.json({ ...session, ...observed }))
+  await store.requestAutoExposureStatus(new AbortController().signal)
+  assert.equal(fields.value[0].value, 250)
+  const late = Promise.withResolvers()
+  fetch.mock.mockImplementationOnce(() => late.promise)
+  const read = store.requestAutoExposureStatus(new AbortController().signal)
+  const disabled = { ...off, target_gray: 125 }
+  const refresh = Promise.withResolvers()
+  fetch.mock.mockImplementationOnce(() => Response.json({ ...session, ...disabled }))
+  const disable = store.requestAutoExposure({ enabled: false })
+  fetch.mock.mockImplementationOnce(() => refresh.promise)
+  assert.equal(await disable, true)
+  late.resolve(Response.json({ ...session, ...observed }))
+  await read
+  assert.equal(store.appAutoExposure.enabled, false)
+  assert.equal(store.canToggleStream, true)
+  refresh.resolve(Response.json({
+    ...stopped, exposure_us: { ...settings.exposure_us, value: 250 }, app_auto_exposure: disabled,
+  }))
+  await settle()
+  assert.equal(fields.value[0].canEdit, true)
+  assert.equal(fields.value[0].value, 250)
+})
+
+test('newer Socket.IO Auto Exposure status wins over a late POST response', async t => {
+  const off = { enabled: false, target_gray: 110, mean_gray: null, exposure_us: null, status: 'off' }
+  const { store, fetch } = openControls(t, () => Response.json({ ...settings, app_auto_exposure: off }))
+  store.applyConnectionStatus(session)
+  await settle()
+  const oldReply = Promise.withResolvers()
+  fetch.mock.mockImplementationOnce(() => oldReply.promise)
+  const write = store.requestAutoExposure({ targetGray: 120 })
+  store.applyAutoExposureStatus({
+    deviceId: session.device_id, connectionId: session.connection_id,
+    enabled: false, targetGray: 200, meanGray: null, exposureUs: null, status: 'off',
+  })
+  oldReply.resolve(Response.json({
+    ...session, enabled: false, target_gray: 120, mean_gray: null, exposure_us: null, status: 'off',
+  }))
+  await write
+  assert.equal(store.appAutoExposure.targetGray, 200)
+})
+
+test('newer Socket.IO Auto Exposure status wins over a late Image Quality read', async t => {
+  const off = { enabled: false, target_gray: 110, mean_gray: null, exposure_us: null, status: 'off' }
+  const { store, fetch } = openControls(t, () => Response.json({ ...settings, app_auto_exposure: off }))
+  store.applyConnectionStatus(session)
+  await settle()
+  const oldRead = Promise.withResolvers()
+  fetch.mock.mockImplementationOnce(() => oldRead.promise)
+  const read = store.requestImageQuality()
+  store.applyAutoExposureStatus({
+    deviceId: session.device_id, connectionId: session.connection_id,
+    enabled: true, targetGray: 180, meanGray: 100, exposureUs: 300, status: 'adjusting',
+  })
+  oldRead.resolve(Response.json({ ...settings, app_auto_exposure: { ...off, target_gray: 120 } }))
+  await read
+  assert.equal(store.appAutoExposure.targetGray, 180)
+})
+
+test('A pending Auto Exposure write is cancelled on session change and cannot clear the new write', async t => {
+  const { store, fetch } = openControls(t)
+  const off = { enabled: false, target_gray: 110, mean_gray: null, exposure_us: null, status: 'off' }
+  const on = { ...off, enabled: true, status: 'waiting' }
+  fetch.mock.mockImplementationOnce(() => Response.json({ ...settings, app_auto_exposure: off }))
+  store.applyConnectionStatus(session)
+  await settle()
+  const oldReply = Promise.withResolvers()
+  fetch.mock.mockImplementationOnce(() => oldReply.promise)
+  const oldWrite = store.requestAutoExposure({ enabled: true })
+  const { signal } = fetch.mock.calls[1].arguments[1]
+  assert.equal(store.canToggleStream, false)
+
+  const next = { ...session, connection_id: 'b'.repeat(32), streaming: true }
+  fetch.mock.mockImplementationOnce(() => Response.json({ ...settings, ...next, app_auto_exposure: off }))
+  store.applyConnectionStatus(next)
+  await settle()
+  assert.equal(signal.aborted, true)
+  assert.equal(store.canToggleStream, true)
+
+  const newReply = Promise.withResolvers()
+  fetch.mock.mockImplementationOnce(() => newReply.promise)
+  const newWrite = store.requestAutoExposure({ targetGray: 0 })
+  oldReply.resolve(Response.json({ ...session, ...on }))
+  assert.equal(await oldWrite, undefined)
+  assert.equal(store.appAutoExposure.enabled, false)
+  assert.equal(store.connectionBusy, true)
+
+  newReply.resolve(Response.json({ ...next, ...off, target_gray: 0 }))
+  assert.equal(await newWrite, true)
+  assert.equal(store.appAutoExposure.targetGray, 0)
+  assert.equal(store.canToggleStream, true)
 })
 
 test('Apply waits for pending edits and discards cancelled or stale confirmations', async t => {

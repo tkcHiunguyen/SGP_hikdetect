@@ -1,10 +1,12 @@
 from dataclasses import dataclass
 from typing import Annotated, Literal
 
-from pydantic import BaseModel, Field, with_config
+from pydantic import BaseModel, Field, model_validator, with_config
 
 DeviceId = Annotated[str, Field(pattern=r"\S", max_length=128)]
 ConnectionId = Annotated[str, Field(pattern=r"^[0-9a-f]{32}$")]
+GrayTarget = Annotated[int, Field(strict=True, ge=0, le=255)]
+AutoExposureState = Literal["off", "waiting", "adjusting", "stable", "limit", "unchanged", "unsupported_format", "error"]
 
 
 @dataclass(frozen=True)
@@ -69,6 +71,32 @@ class CameraParameter(BaseModel, allow_inf_nan=False):
     writable: bool
 
 
+class AppAutoExposureStatus(BaseModel):
+    enabled: bool
+    target_gray: GrayTarget
+    mean_gray: float | None = Field(ge=0, le=255)
+    exposure_us: float | None = Field(ge=0)
+    status: AutoExposureState
+
+
+class AutoExposureStatusResponse(AppAutoExposureStatus):
+    device_id: DeviceId
+    connection_id: ConnectionId
+
+
+class AutoExposureRequest(DeviceRequest):
+    connection_id: ConnectionId
+    enabled: bool | None = Field(default=None, strict=True)
+    target_gray: GrayTarget | None = None
+
+    @model_validator(mode="after")
+    def validate_changes(self) -> "AutoExposureRequest":
+        changes = self.model_fields_set & {"enabled", "target_gray"}
+        if not changes or any(getattr(self, name) is None for name in changes):
+            raise ValueError("Supply enabled, target_gray, or both with non-null values.")
+        return self
+
+
 class ImageQualityResponse(BaseModel):
     device_id: DeviceId
     connection_id: ConnectionId
@@ -76,6 +104,7 @@ class ImageQualityResponse(BaseModel):
     gain_db: CameraParameter | None
     frame_rate: CameraParameter | None
     auto_exposure: bool | None
+    app_auto_exposure: AppAutoExposureStatus
 
 
 class ImageQualityUpdateRequest(DeviceRequest):

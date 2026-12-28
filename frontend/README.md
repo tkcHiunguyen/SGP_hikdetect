@@ -5,7 +5,7 @@ Frontend Vue 3, Vite và Tailwind CSS cho bản thử HIK Detect.
 ## Cấu trúc
 
 - `src/App.vue` dùng khung chung `layouts/DesktopLayout.vue` để hiển thị các trang trong `src/pages/` và duy trì một kết nối Socket.IO suốt phiên.
-- `src/features/<trang>/<tính-năng>/` gom tính năng theo trang. `StreamPage.vue` ghép ba khối trong `features/stream/`. `device_management/` chứa danh sách, thông tin thiết bị, `useDeviceScan.js` và `useDeviceConnection.js`. `live_stream/` và `camera_settings/` hiện chứa khung xem ảnh và bảng điều khiển. `shared/` chứa helper dùng chung trong trang Stream như `useGainDisplay.js`.
+- `src/features/<trang>/<tính-năng>/` gom tính năng theo trang. `StreamPage.vue` ghép ba khối trong `features/stream/`. `device_management/` chứa danh sách, thông tin thiết bị, `useDeviceScan.js` và `useDeviceConnection.js`. `live_stream/` và `camera_control/` hiện chứa khung xem ảnh và bảng điều khiển. `shared/` chứa helper dùng chung trong trang Stream như `useGainDisplay.js`.
 - `src/stores/` chứa các store Pinia cho camera và bốn trang. `useCameraStore()` cung cấp `devices` và `selectedDevice` cho các trang. `useStreamStore()` giữ trạng thái sidebar khi chuyển trang.
 - Trong `src/services/camera/`, `cameraApi.js` gửi yêu cầu HTTP để quét, kết nối, ngắt kết nối và điều khiển stream. `cameraSocket.js` nhận danh sách và trạng thái qua Socket.IO. `cameraStreamSocket.js` nhận ảnh qua WebSocket.
 - `src/components/ui/` chứa các component UI dùng chung. Xem [danh sách component và trạng thái duyệt](ui-components.csv) để lọc theo trạng thái và kiểm tra nơi import trước khi dọn mã.
@@ -66,6 +66,12 @@ Trong khi chờ xác nhận, FE khóa thông số đang gửi. Start, Stop và A
 
 Nếu đang stream, backend tạm dừng rồi bật lại thu ảnh trong cùng kết nối. FE chỉ mở lại kênh xem. Hộp kết quả báo riêng khi đã lưu nhưng chưa xác nhận được cấu hình khởi động hoặc stream chưa bật lại. FE không tự gửi lại lệnh lưu.
 
+## Control → Auto Exposure
+
+Đặt **Target Gray** từ 0 đến 255 bằng thanh kéo hoặc bấm ô màu để nhập mức xám. Giá trị mặc định là 110. Khi bật **Auto Exposure**, backend tính **Mean Gray** của toàn bộ ảnh gốc Mono8 và điều chỉnh Exposure theo mục tiêu. Camera cần để chế độ `ExposureAuto` ở Off cho vòng điều chỉnh của ứng dụng. Khi đang bật, ô Exposure trong Image Quality hiển thị số SDK gần nhất và chỉ cho đọc.
+
+Vòng điều chỉnh vẫn chạy khi ẩn ảnh. **Stop acquisition** tạm dừng và **Start acquisition** tiếp tục theo mục tiêu trong cùng phiên kết nối. Tắt Auto Exposure giữ thời gian phơi sáng cuối cùng và mở lại quyền chỉnh tay nếu camera cho phép. Mục tiêu đặt lại khi mở phiên camera mới. Apply vẫn lưu cấu hình camera vào UserSet1.
+
 ## Live stream
 
 Kết nối camera rồi bấm **Start acquisition**. `requestStreamToggle()` trong Pinia gửi ID của camera đang kết nối. Trạng thái `streaming` được đồng bộ qua `camera-connection`, kể cả khi tải lại trang.
@@ -100,7 +106,8 @@ Trong file Vue, dùng `@` cho thư mục `src`, ví dụ `import AppButton from 
 - `AppButton` hỗ trợ `primary` (mặc định), `outline`, `ghost`, `danger`, `navigation`, `attached` và `parameter`. Dùng `attached` cho nút ở mép phải thẻ thiết bị và `parameter` cho nút tăng giảm hoặc chọn nhanh trong Image Quality. `selected` đánh dấu nút `navigation` đang chọn. `color` đổi nền ở kiểu primary/attached, viền ở kiểu outline/danger/navigation và màu chữ ở kiểu ghost. `text-color` chỉnh màu chữ mặc định. `disabled` và `loading` khóa nút. `loading-label` đặt nhãn đang xử lý.
 - `AppModal` nhận `v-model:open`, `title` và kích thước do nơi gọi đặt qua `width`, `height` (số tính bằng px hoặc chuỗi CSS). Kéo thanh tiêu đề hoặc dùng phím mũi tên khi tiêu đề có tiêu điểm để di chuyển. Dùng `:draggable="false"` để khóa vị trí và `:close-on-esc="false"` để tắt phím Esc.
 - Bật riêng từng nút bằng `show-ok`, `show-apply`, `show-cancel` hoặc thêm nút qua slot `#actions`. OK phát `ok` và đóng. Apply phát `apply` và giữ cửa sổ mở. Cancel, × và Esc phát `cancel` rồi đóng. Histogram chỉ dùng `show-ok`.
-- `AppToggle` dùng `v-model` kiểu Boolean và cần `label`. `color` chỉnh màu khi bật, `off-color` chỉnh màu khi tắt, `thumb-color` chỉnh màu núm khi bật. `disabled` khóa công tắc.
+- `AppToggle` dùng `v-model` kiểu Boolean và cần `label`. `compact` thu gọn công tắc. `color` chỉnh màu khi bật, `off-color` chỉnh màu khi tắt, `thumb-color` chỉnh màu núm khi bật. `disabled` khóa công tắc.
+- `AppColorInput` nhận mã màu dạng chuỗi. Variant `grayscale` dùng giá trị số 0–255 và mở ô nhập mức xám. `AppSlider` hỗ trợ `grayscale` để vẽ dải từ đen đến trắng.
 - `AppIcon` nhận `src` và `size` gồm `xs`, `sm` (mặc định), `md`, `lg`, `xl`, tương ứng 14, 16, 20, 24, 32 px ở cỡ chữ gốc 16 px. Dùng `flip-x` để lật cả hình và hướng trượt.
 - Dùng `<AppIcon :src="refreshIcon" hover-motion="spin" />` trong `AppButton`. Hiệu ứng chạy một lần khi rê chuột hoặc dùng phím Tab. Mặc định là `pop`. Các kiểu khác gồm `pulse`, `slide`, `blink`, `focus`, `grid`, `trace`, `sharpen`, `reset`, `rotate-left`, `rotate-right`, `fit`, `zoom-in` và `zoom-out`.
 - `play`, `stop`, `shutter`, `adjust` và `tick` tách phần giữa và viền theo khoảng trống của từng ảnh. Device List truyền `empty-icon-motion="shutter"` cho `AppPanel` và `icon-motion="tick"` cho `AppDialog` để chạy khi xuất hiện. `link-motion="join"` hoặc `"break"` cần SVG import với `?no-inline` và ba ID `upper`, `lower`, `center`.

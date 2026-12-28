@@ -1,7 +1,9 @@
-import { isCameraList, isConnectionStatus } from './cameraApi.js'
+import { isCameraList, isConnectionStatus, readAutoExposureEvent } from './cameraApi.js'
 
 // Subscribe to device scans and camera state for the lifetime of App.vue.
-export function listenForCameraEvents(socket, applyDevices, applyConnectionStatus, clearConnectionStatus) {
+export function listenForCameraEvents(
+  socket, applyDevices, applyConnectionStatus, clearConnectionStatus, applyAutoExposureStatus,
+) {
   function receiveDevices(results) {
     if (isCameraList(results)) applyDevices(results, 'socket')
     else console.log('[Socket.IO] camera-devices received invalid camera data')
@@ -12,6 +14,17 @@ export function listenForCameraEvents(socket, applyDevices, applyConnectionStatu
     else console.log('[Socket.IO] camera-connection received invalid status')
   }
 
+  function receiveAutoExposureStatus(status) {
+    let snapshot
+    try {
+      snapshot = readAutoExposureEvent(status)
+    } catch {
+      console.log('[Socket.IO] camera-auto-exposure received invalid status')
+      return
+    }
+    applyAutoExposureStatus?.(snapshot)
+  }
+
   // A lost Socket.IO connection invalidates live status but leaves the last scan intact.
   function clearConnection() {
     clearConnectionStatus?.()
@@ -19,10 +32,12 @@ export function listenForCameraEvents(socket, applyDevices, applyConnectionStatu
 
   socket.on('camera-devices', receiveDevices)
   socket.on('camera-connection', receiveConnectionStatus)
+  socket.on('camera-auto-exposure', receiveAutoExposureStatus)
   socket.on('disconnect', clearConnection)
   return () => {
     socket.off('camera-devices', receiveDevices)
     socket.off('camera-connection', receiveConnectionStatus)
+    socket.off('camera-auto-exposure', receiveAutoExposureStatus)
     socket.off('disconnect', clearConnection)
   }
 }

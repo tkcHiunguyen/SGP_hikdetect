@@ -1,7 +1,7 @@
 <script setup>
 import StreamSources from '@/features/stream/device_management/StreamSources.vue'
 import StreamDisplay from '@/features/stream/live_stream/StreamDisplay.vue'
-import StreamControl from '@/features/stream/camera_settings/StreamControl.vue'
+import StreamControl from '@/features/stream/camera_control/StreamControl.vue'
 </script>
 
 <template>

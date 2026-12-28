@@ -6,11 +6,12 @@ from collections import Counter
 from dataclasses import asdict
 
 from ...socket import socket_server
-from .schemas import CameraConnectionStatus, CameraSummary
+from .schemas import AutoExposureStatusResponse, CameraConnectionStatus, CameraSummary
 
 logger = logging.getLogger("uvicorn.hik")
 DEVICE_LIST_EVENT = "camera-devices"
 CONNECTION_EVENT = "camera-connection"
+AUTO_EXPOSURE_EVENT = "camera-auto-exposure"
 
 
 class CameraEventPublisher:
@@ -22,6 +23,7 @@ class CameraEventPublisher:
     def reset(self) -> None:
         self._last_devices: Counter[CameraSummary] | None = None
         self._last_connection = CameraConnectionStatus(connected=False, device_id=None)
+        self._last_auto_exposure: AutoExposureStatusResponse | None = None
 
     async def _emit(self, event, data, sid) -> bool:
         try:
@@ -43,10 +45,33 @@ class CameraEventPublisher:
 
     async def publish_connection(self, status: CameraConnectionStatus, sid: str | None = None) -> None:
         async with self._lock:
+            if (
+                not status.connected
+                or self._last_auto_exposure is not None
+                and (
+                    self._last_auto_exposure.device_id != status.device_id
+                    or self._last_auto_exposure.connection_id != status.connection_id
+                )
+            ):
+                self._last_auto_exposure = None
             changed = status != self._last_connection
             if changed or sid is not None:
                 if await self._emit(CONNECTION_EVENT, status.model_dump(), None if changed else sid):
                     self._last_connection = status
+
+    async def publish_auto_exposure(self, status: AutoExposureStatusResponse) -> None:
+        """Broadcast confirmed control changes so every open tab sees the same state."""
+        async with self._lock:
+            self._last_auto_exposure = status
+            await self._emit(AUTO_EXPOSURE_EVENT, status.model_dump(), None)
+
+    async def replay_auto_exposure(self, device_id: str, connection_id: str, sid: str) -> None:
+        """Replay the current session's confirmed state to one newly joined tab."""
+        async with self._lock:
+            status = self._last_auto_exposure
+            if status is None or status.device_id != device_id or status.connection_id != connection_id:
+                return
+            await self._emit(AUTO_EXPOSURE_EVENT, status.model_dump(), sid)
 
 
 camera_events = CameraEventPublisher()
@@ -58,4 +83,7 @@ def register_camera_socket_handlers(camera_service, publisher: CameraEventPublis
         devices = camera_service.current_devices()
         if devices is not None:
             await publisher.publish_devices(devices, sid)
-        await publisher.publish_connection(await camera_service.connection_status(), sid)
+        status = await camera_service.connection_status()
+        await publisher.publish_connection(status, sid)
+        if status.connected:
+            await publisher.replay_auto_exposure(status.device_id, status.connection_id, sid)

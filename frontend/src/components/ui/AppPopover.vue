@@ -2,7 +2,7 @@
 import { useId } from 'vue'
 import AppButton from './AppButton.vue'
 
-defineProps({ label: { type: String, required: true } })
+defineProps({ label: { type: String, required: true }, align: { type: String, default: 'start' } })
 const id = useId()
 // Apply these attributes to a custom trigger to keep native popover toggling.
 const triggerProps = { popovertarget: id, 'aria-controls': id }
@@ -12,7 +12,7 @@ const triggerProps = { popovertarget: id, 'aria-controls': id }
   <slot name="trigger" :trigger-props="triggerProps">
     <AppButton v-bind="triggerProps" variant="outline" compact>{{ label }}</AppButton>
   </slot>
-  <div :id="id" class="app-popover" popover="auto" role="group" :aria-label="label">
+  <div :id="id" class="app-popover" :data-align="align" popover="auto" role="group" :aria-label="label">
     <slot />
   </div>
 </template>
@@ -37,5 +37,6 @@ const triggerProps = { popovertarget: id, 'aria-controls': id }
     position-area: block-end span-inline-end;
     position-try-fallbacks: flip-block, flip-inline, flip-block flip-inline;
   }
+  .app-popover[data-align='end'] { position-area: block-end span-inline-start; }
 }
 </style>

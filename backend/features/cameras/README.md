@@ -28,6 +28,8 @@ của camera cho máy chủ đó. `service.py` chỉ gọi adapter đã được
 | GET | `/api/camera/connection-status` | `get_camera_connection_status` | Available |
 | GET | `/api/camera/image-quality` | `get_camera_image_quality` | Available |
 | POST | `/api/camera/image-quality` | `update_camera_image_quality` | Available |
+| GET | `/api/camera/auto-exposure` | `get_camera_auto_exposure` | Available |
+| POST | `/api/camera/auto-exposure` | `set_camera_auto_exposure` | Available |
 | POST | `/api/camera/user-set-save` | `save_camera_user_set` | Available |
 | POST | `/api/camera/connect-device` | `connect_camera_device` | Available |
 | POST | `/api/camera/disconnect-device` | `disconnect_camera_device` | Available |
@@ -84,11 +86,18 @@ If acquisition cannot stop or the command fails, HTTP 503 means the reboot is un
 | Streaming | `{"connected":true,"device_id":"GigE:mac:02:AB:CD:EF:00:01","connection_id":"e9273b11aa5b4a90becb16b752442bac","streaming":true}` |
 | Disconnected | `{"connected":false,"device_id":null,"connection_id":null,"streaming":false}` |
 
+When a tab changes App Auto Exposure, the backend broadcasts the confirmed
+session-bound result through `camera-auto-exposure`. Other tabs apply it only
+when both `device_id` and `connection_id` still match their active session.
+The latest status is replayed to a newly joined tab when it belongs to the
+current connection.
+Mean Gray updates continue to use each tab's existing one-second status read.
+
 ## Image Quality
 
 `GET /api/camera/image-quality?device_id=<ID đã mã hóa URL>&connection_id=<ID phiên>` đọc một lần từ camera đang mở. Lấy cả hai ID từ cùng một trạng thái kết nối. Có thể đọc trước hoặc trong khi stream. Yêu cầu không quét, mở lại camera, đổi cấu hình hay điều khiển thu ảnh.
 
-HTTP 200 trả về `device_id`, `connection_id`, `auto_exposure` và ba trường bên dưới. Client chỉ nhận kết quả nếu cả hai ID vẫn khớp. Phản hồi có `Cache-Control: no-store`.
+HTTP 200 trả về `device_id`, `connection_id`, `auto_exposure`, `app_auto_exposure` và ba trường bên dưới. Client chỉ nhận kết quả nếu cả hai ID vẫn khớp. Phản hồi có `Cache-Control: no-store`.
 
 | Trường | Node MVS | Đơn vị |
 | --- | --- | --- |
@@ -110,6 +119,14 @@ Nếu một trường lỗi hoặc nằm ngoài giới hạn, trường đó là
 
 HTTP 409 khi phiên hết hiệu lực, thông số chỉ đọc hoặc Exposure đang tự động. HTTP 422 khi dữ liệu sai hoặc vượt giới hạn. HTTP 503 khi SDK lỗi hoặc không đọc lại được thông số vừa ghi. Nếu mất phản hồi, dùng GET để xác minh trước khi quyết định ghi lại.
 
+## Auto Exposure
+
+`POST /api/camera/auto-exposure` nhận `device_id`, `connection_id` và ít nhất một trường trong `enabled` (Boolean), `target_gray` (số nguyên từ 0 đến 255). Trường bỏ qua giữ giá trị hiện tại trên backend. Trả về cùng cấu trúc với GET Auto Exposure. Cấu hình thuộc phiên mở camera, mặc định tắt với mục tiêu 110. HTTP 409 nếu phiên đã đổi hoặc không thể bật vì camera không ở Mono8, `ExposureAuto` chưa xác nhận Off hoặc `ExposureTime` không ghi được. Tắt hoặc chỉ đổi mục tiêu không cần đọc Image Quality. Lệnh cấu hình không chuyển chế độ tự phơi sáng của firmware.
+
+`GET /api/camera/auto-exposure` nhận hai ID qua query như Image Quality. Trả về hai ID cùng `enabled`, `target_gray`, `mean_gray`, `exposure_us` và `status`. Image Quality trả cùng dữ liệu trạng thái trong `app_auto_exposure`, bên cạnh `auto_exposure` của firmware. `mean_gray` và `exposure_us` là kết quả đo và đọc lại gần nhất của vòng điều chỉnh, có thể bằng `null` khi chưa có mẫu. Trang Stream đọc trạng thái này mỗi giây khi thu ảnh.
+
+Backend đo trung bình tất cả pixel từ mỗi frame Mono8 thứ 10. Thao tác đo diễn ra sau khi trả buffer cho SDK. Exposure được điều chỉnh về phía mục tiêu trong dung sai ±5 mức xám và trong khoảng giao giữa 50–10.000 µs với giới hạn SDK. Trạng thái `unchanged` cho biết bước điều chỉnh không làm thay đổi thời gian phơi sáng. Vòng điều khiển bỏ qua lệnh ghi trùng giá trị đã xác nhận không đổi. Khi SDK lỗi trong lúc điều chỉnh, vòng điều khiển tắt và trả trạng thái `error`, stream tiếp tục. **Stop** xóa mẫu đang hiển thị và giữ cấu hình cho lần **Start** trong cùng phiên. Ngắt camera xóa cấu hình phiên.
+
 ## Apply và UserSet1
 
 Sau khi người dùng xác nhận ghi đè, gửi `POST /api/camera/user-set-save` với phiên, trạng thái thu ảnh và các giá trị SDK đã xác nhận lúc mở hộp thoại. Trường `expected_image_quality` bắt buộc có đủ ba khóa. Dùng `null` cho thông số không đọc được và giữ số gốc trước khi làm tròn.
@@ -123,7 +140,7 @@ Sau khi người dùng xác nhận ghi đè, gửi `POST /api/camera/user-set-sa
 }
 ```
 
-Backend đọc lại thông số dưới cùng khóa SDK với thao tác lưu. Nếu giá trị đã thay đổi, backend trả 409 trước khi dừng thu ảnh hoặc ghi UserSet. Bỏ qua biến động Exposure khi camera đang tự động phơi sáng.
+Backend đọc lại thông số dưới cùng khóa SDK với thao tác lưu. Nếu giá trị đã thay đổi, backend trả 409 trước khi dừng thu ảnh hoặc ghi UserSet. Bỏ qua biến động Exposure khi firmware tự động phơi sáng hoặc ứng dụng đang tự chỉnh Exposure trong lúc thu ảnh. UserSet lưu cấu hình thực tế sau khi dừng thu ảnh. Mục tiêu xám của ứng dụng thuộc phiên web.
 
 Backend giữ nguyên kết nối, tạm dừng thu ảnh nếu đang chạy, chọn `UserSetSelector=UserSet1`, gọi `UserSetSave` một lần rồi đặt `UserSetDefault=UserSet1`. Lệnh lưu các thông số camera hỗ trợ trong UserSet, kể cả ngoài ba ô Image Quality. Không chuyển sang preset khác khi lỗi. Sau khi SDK xác nhận dừng, backend vẫn thử bật lại thu ảnh nếu khôi phục gói GigE, lưu hoặc chọn cấu hình khởi động bị lỗi. Camera đang dừng vẫn dừng.
 

@@ -74,6 +74,10 @@
   --hk-toggle-track-radius: 6px;
   --hk-toggle-thumb-size: 20px;
   --hk-toggle-thumb-inset: 4px;
+  --hk-toggle-compact-width: 32px;
+  --hk-toggle-compact-track-height: 16px;
+  --hk-toggle-compact-thumb-size: 12px;
+  --hk-toggle-compact-thumb-inset: 2px;
 }
 
 :root[data-theme='dark'] {

@@ -4,6 +4,7 @@ const checked = defineModel({ type: Boolean, required: true })
 defineProps({
   label: { type: String, required: true },
   disabled: Boolean,
+  compact: Boolean,
   color: { type: String, default: 'var(--hk-primary)' },
   offColor: { type: String, default: 'var(--hk-toggle-off)' },
   thumbColor: { type: String, default: 'var(--hk-toggle-thumb-on)' },
@@ -12,7 +13,8 @@ defineProps({
 
 <template>
   <label
-    class="app-toggle relative inline-block h-[var(--hk-control-height)] w-[var(--hk-toggle-width)] shrink-0"
+    class="app-toggle relative inline-block shrink-0"
+    :class="{ compact }"
     :style="{ '--toggle-on': color, '--toggle-off': offColor, '--toggle-thumb': thumbColor }"
   >
     <input
@@ -29,8 +31,23 @@ defineProps({
 
 <style scoped>
 .app-toggle {
+  --toggle-height: var(--hk-control-height);
+  --toggle-width: var(--hk-toggle-width);
+  --toggle-track-height: var(--hk-toggle-track-height);
+  --toggle-thumb-size: var(--hk-toggle-thumb-size);
+  --toggle-thumb-inset: var(--hk-toggle-thumb-inset);
+  width: var(--toggle-width);
+  height: var(--toggle-height);
   border-radius: var(--hk-radius);
   transition: scale var(--hk-motion-fast) ease-out, outline-color var(--hk-motion-color);
+}
+
+.app-toggle.compact {
+  --toggle-height: var(--hk-compact-control-height);
+  --toggle-width: var(--hk-toggle-compact-width);
+  --toggle-track-height: var(--hk-toggle-compact-track-height);
+  --toggle-thumb-size: var(--hk-toggle-compact-thumb-size);
+  --toggle-thumb-inset: var(--hk-toggle-compact-thumb-inset);
 }
 
 input {
@@ -45,7 +62,7 @@ input {
 
 .track {
   position: absolute;
-  inset: calc((var(--hk-control-height) - var(--hk-toggle-track-height)) / 2) 0;
+  inset: calc((var(--toggle-height) - var(--toggle-track-height)) / 2) 0;
   display: flex;
   align-items: center;
   border-radius: var(--hk-toggle-track-radius);
@@ -56,16 +73,16 @@ input {
 
 .track::after {
   content: '';
-  margin-left: var(--hk-toggle-thumb-inset);
-  width: var(--hk-toggle-thumb-size);
-  height: var(--hk-toggle-thumb-size);
+  margin-left: var(--toggle-thumb-inset);
+  width: var(--toggle-thumb-size);
+  height: var(--toggle-thumb-size);
   border-radius: var(--hk-radius);
   background: var(--hk-toggle-thumb-off);
   transition: transform var(--hk-motion-slide) ease-in-out, background-color var(--hk-motion-color);
 }
 
 input:checked + .track::after {
-  transform: translateX(calc(var(--hk-toggle-width) - var(--hk-toggle-thumb-size) - 2 * var(--hk-toggle-thumb-inset)));
+  transform: translateX(calc(var(--toggle-width) - var(--toggle-thumb-size) - 2 * var(--toggle-thumb-inset)));
 }
 input:enabled:checked + .track { background: var(--toggle-on); }
 input:enabled:checked + .track::after { background: var(--toggle-thumb); }
