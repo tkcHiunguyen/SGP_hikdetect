@@ -50,6 +50,8 @@ export function useViewportZoom(frameInfo) {
     const rotate = turns.value ? ` rotate(${turns.value * 90}deg)` : ''
     return {
       pixelAt,
+      mapSourceRect,
+      unmapDisplayRect,
       canPan: ready.value && ratio.value > fit.value,
       pixelated: ready.value && zoom.value >= 1,
       transform: ready.value && (zoom.value !== null || turns.value)
@@ -77,6 +79,69 @@ export function useViewportZoom(frameInfo) {
       case 3: return { ...point, x: lastX - row, y: col }
       default: return { ...point, x: col, y: row }
     }
+  }
+
+  // Map a source-space rectangle to the displayed image, matching pixelAt under zoom, pan and rotation.
+  function mapSourceRect(rect) {
+    if (!ready.value || !rect) return null
+    const { width, height, dpr } = box.value
+    const scale = ratio.value / dpr
+    const paddingX = (width - oriented.value.width * scale) / 2
+    const paddingY = (height - oriented.value.height * scale) / 2
+    const source = image.value
+    let x1 = rect.x
+    let y1 = rect.y
+    let x2 = rect.x + rect.width
+    let y2 = rect.y + rect.height
+    if (turns.value === 1) {
+      [x1, y1, x2, y2] = [source.height - y2, x1, source.height - y1, x2]
+    } else if (turns.value === 2) {
+      [x1, y1, x2, y2] = [source.width - x2, source.height - y2, source.width - x1, source.height - y1]
+    } else if (turns.value === 3) {
+      [x1, y1, x2, y2] = [y1, source.width - x2, y2, source.width - x1]
+    }
+    const imageRect = {
+      left: paddingX + x.value,
+      top: paddingY + y.value,
+      width: oriented.value.width * scale,
+      height: oriented.value.height * scale,
+    }
+    return {
+      image: imageRect,
+      roi: {
+        left: imageRect.left + x1 * scale,
+        top: imageRect.top + y1 * scale,
+        width: (x2 - x1) * scale,
+        height: (y2 - y1) * scale,
+      },
+      scale,
+    }
+  }
+
+  // Map a displayed CSS rectangle back to source pixels, inverting zoom, pan and rotation.
+  function unmapDisplayRect(rect) {
+    if (!ready.value || !rect) return null
+    const { width, height, dpr } = box.value
+    const scale = ratio.value / dpr
+    const paddingX = (width - oriented.value.width * scale) / 2
+    const paddingY = (height - oriented.value.height * scale) / 2
+    const ox1 = (rect.left - paddingX - x.value) / scale
+    const oy1 = (rect.top - paddingY - y.value) / scale
+    const ox2 = ox1 + rect.width / scale
+    const oy2 = oy1 + rect.height / scale
+    const source = image.value
+    let x1 = ox1
+    let y1 = oy1
+    let x2 = ox2
+    let y2 = oy2
+    if (turns.value === 1) {
+      [x1, y1, x2, y2] = [oy1, source.height - ox2, oy2, source.height - ox1]
+    } else if (turns.value === 2) {
+      [x1, y1, x2, y2] = [source.width - ox2, source.height - oy2, source.width - ox1, source.height - oy1]
+    } else if (turns.value === 3) {
+      [x1, y1, x2, y2] = [source.width - oy2, ox1, source.width - oy1, ox2]
+    }
+    return { x: x1, y: y1, width: x2 - x1, height: y2 - y1 }
   }
 
   // Fit window restores automatic sizing and centers the image.

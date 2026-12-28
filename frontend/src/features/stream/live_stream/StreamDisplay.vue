@@ -1,11 +1,12 @@
 <script setup>
-import { ref, shallowRef, useTemplateRef } from 'vue'
+import { onUnmounted, ref, shallowRef, useTemplateRef, watch } from 'vue'
 import AppPanel from '@/components/ui/AppPanel.vue'
 import { useCameraStore } from '@/stores/cameraStore.js'
 import StreamDisplayMetrics from './components/StreamDisplayMetrics.vue'
 import StreamDisplayToolbar from './components/StreamDisplayToolbar.vue'
 import StreamDisplayViewport from './components/StreamDisplayViewport.vue'
 import { useViewportZoom } from './useViewportZoom.js'
+import { useRoi } from '../shared/useRoi.js'
 
 const cameras = useCameraStore()
 const hidden = ref(false)
@@ -19,6 +20,21 @@ const saving = ref(false)
 
 // The toolbar and viewport share the current preview's zoom, pan and rotation.
 const { controls, view, handleZoom, handleRotate, handlePan, handleResize } = useViewportZoom(frameInfo)
+const { enabled: roiEnabled, editing: roiEditing, displayRect: roiRect, setFrameSize, setPreviewActive, setDraft } =
+  useRoi({ syncSession: true })
+
+function handleRoiUpdate(rect) { setDraft(rect) }
+
+// Keep ROI coordinates in source pixels as frames arrive and leave Edit when the preview stops or hides.
+watch(() => [frameInfo.value?.width, frameInfo.value?.height], ([width, height]) => {
+  if (width && height) {
+    setFrameSize({ width, height })
+    setPreviewActive(true)
+  } else {
+    setPreviewActive(false)
+  }
+}, { immediate: true })
+onUnmounted(() => setPreviewActive(false))
 
 // Save frame downloads the untransformed canvas in the camera's original orientation.
 async function handleCaptureFrame() {
@@ -69,11 +85,15 @@ async function handleCaptureFrame() {
         :grid="grid"
         :sharpness="sharpness"
         :hidden="hidden"
+        :roi-enabled="roiEnabled"
+        :roi-editing="roiEditing"
+        :roi-rect="roiRect"
         :view="view"
         @frame="frameInfo = $event"
         @resize="handleResize"
         @zoom="handleZoom"
         @pan="handlePan"
+        @roi="handleRoiUpdate"
       />
     </div>
   </AppPanel>

@@ -1,10 +1,12 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import vue from '@vitejs/plugin-vue'
+import { createPinia, disposePinia, setActivePinia } from 'pinia'
 import { createServer } from 'vite'
 import { effectScope, h, nextTick, reactive, ref, shallowRef } from 'vue'
 import { renderToString } from 'vue/server-renderer'
 import { openCameraStream } from '../src/services/camera/cameraStreamSocket.js'
+import { ROI_MIN_SIZE_PX, useStreamStore } from '../src/stores/streamStore.js'
 import { useCameraPreview } from '../src/features/stream/live_stream/useCameraPreview.js'
 import { useViewportZoom } from '../src/features/stream/live_stream/useViewportZoom.js'
 
@@ -160,6 +162,111 @@ test('crosshair keeps a source pixel stable at a zoom boundary', t => {
   handleZoom('in')
   assert.deepEqual(sample(550, 360), [960, 540])
   assert.deepEqual(sample(549.999, 359.999), [959, 539])
+})
+
+test('ROI mapping follows the source frame through rotation and zoom', t => {
+  const scope = effectScope()
+  t.after(() => scope.stop())
+  const frame = shallowRef({ device_id: 'cam', stream_epoch: 1, width: 8, height: 4 })
+  const { view, handleResize, handleRotate, handleZoom, handlePan } = scope.run(() => useViewportZoom(frame))
+  handleResize(8, 8)
+  const roi = { x: 1, y: 1, width: 2, height: 2 }
+  assert.deepEqual(view.value.mapSourceRect(roi).roi, { left: 1, top: 3, width: 2, height: 2 })
+  handleRotate(1)
+  assert.deepEqual(view.value.mapSourceRect(roi).roi, { left: 3, top: 1, width: 2, height: 2 })
+  handleZoom('in', 4, 4)
+  const mapped = view.value.mapSourceRect(roi).roi
+  assert.equal(mapped.width, 2.5)
+  assert.equal(mapped.height, 2.5)
+
+  // Inverse mapping recovers an asymmetric ROI across all rotations, zoom and pan.
+  const asymmetric = { x: 1, y: 0, width: 3, height: 1 }
+  handleZoom('fit')
+  for (let turn = 0; turn < 4; turn++) {
+    const displayed = view.value.mapSourceRect(asymmetric).roi
+    assert.deepEqual(view.value.unmapDisplayRect(displayed), asymmetric)
+    handleZoom('in')
+    handlePan(1, -0.5)
+    const zoomed = view.value.mapSourceRect(asymmetric).roi
+    const restored = view.value.unmapDisplayRect(zoomed)
+    assert.ok(Math.abs(restored.x - asymmetric.x) < 1e-9)
+    assert.ok(Math.abs(restored.y - asymmetric.y) < 1e-9)
+    assert.ok(Math.abs(restored.width - asymmetric.width) < 1e-9)
+    assert.ok(Math.abs(restored.height - asymmetric.height) < 1e-9)
+    handleZoom('fit')
+    handleRotate(1)
+  }
+})
+
+test('ROI store clamps drafts, exits edit when preview stops and persists per camera', t => {
+  const storage = new Map()
+  globalThis.localStorage = {
+    getItem: key => storage.has(key) ? storage.get(key) : null,
+    setItem: (key, value) => storage.set(key, String(value)),
+  }
+  const pinia = setActivePinia(createPinia())
+  t.after(() => {
+    disposePinia(pinia)
+    delete globalThis.localStorage
+  })
+
+  const store = useStreamStore()
+  storage.set('hik-roi:cam-bad', '{invalid json')
+  store.resetRoiForCamera('cam-bad')
+  store.setRoiFrameSize({ width: 10, height: 12 })
+  assert.deepEqual(store.roiRect, { x: 0, y: 0, width: 10, height: 12 })
+
+  // Edit requires an active preview and Cancel reverts unsaved changes.
+  store.resetRoiForCamera('cam-a')
+  store.setRoiFrameSize({ width: 1600, height: 1200 })
+  assert.equal(storage.has('hik-roi:cam-a'), false)
+  store.setRoiFrameSize({ width: 2448, height: 2048 })
+  assert.deepEqual(store.roiRect, { x: 0, y: 0, width: 2448, height: 2048 })
+  store.setRoiFrameSize({ width: 1600, height: 1200 })
+  store.setRoiEditing(true)
+  assert.equal(store.roiEditing, false)
+
+  store.setRoiPreviewActive(true)
+  store.setRoiEditing(true)
+  assert.equal(store.roiEditing, true)
+  store.setRoiDraft({ x: 1595, y: -20, width: 4, height: 5000 })
+  assert.deepEqual(store.roiDraft, { x: 1600 - ROI_MIN_SIZE_PX, y: 0, width: ROI_MIN_SIZE_PX, height: 1200 })
+  store.setRoiEditing(false)
+  assert.deepEqual(store.roiDraft, { x: 0, y: 0, width: 1600, height: 1200 })
+
+  // Stopping or hiding the preview exits Edit and drops the unsaved draft.
+  store.setRoiEditing(true)
+  store.setRoiDraft({ x: 10, y: 20, width: 400, height: 300 })
+  store.setRoiPreviewActive(false)
+  assert.equal(store.roiEditing, false)
+  assert.deepEqual(store.roiDraft, { x: 0, y: 0, width: 1600, height: 1200 })
+
+  // Center, Save ROI and toggle persist for the camera and restore on reconnect.
+  store.setRoiPreviewActive(true)
+  store.setRoiEditing(true)
+  store.setRoiDraft({ x: 0, y: 0, width: 400, height: 300 })
+  store.centerRoi()
+  assert.deepEqual(store.roiDraft, { x: 600, y: 450, width: 400, height: 300 })
+  store.saveRoi()
+  assert.equal(store.roiEditing, false)
+  assert.deepEqual(store.roiRect, { x: 600, y: 450, width: 400, height: 300 })
+  store.setRoiEnabled(true)
+
+  // A temporary smaller frame clamps the active ROI without overwriting localStorage.
+  store.resetRoiForCamera(null)
+  assert.equal(store.roiRect, null)
+  assert.equal(store.roiEnabled, false)
+
+  store.resetRoiForCamera('cam-a')
+  assert.equal(store.roiEnabled, true)
+  store.setRoiFrameSize({ width: 800, height: 600 })
+  assert.deepEqual(store.roiRect, { x: 400, y: 300, width: 400, height: 300 })
+  assert.deepEqual(JSON.parse(storage.get('hik-roi:cam-a')), { rect: [600, 450, 400, 300], enabled: true })
+
+  store.setRoiPreviewActive(true)
+  store.setRoiEditing(true)
+  store.fullFrameRoi()
+  assert.deepEqual(store.roiDraft, { x: 0, y: 0, width: 800, height: 600 })
 })
 
 test('live header renders zero gain, bandwidth precision and missing readings', async t => {

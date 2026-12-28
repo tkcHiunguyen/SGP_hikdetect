@@ -80,6 +80,8 @@ Khi bắt đầu thu ảnh với khung xem đang hiện hoặc vào trang Stream
 
 `useCameraPreview.js` mở [WebSocket nhận ảnh](../backend/features/cameras/README.md#live-stream) khi viewport đang hiện và camera đang thu ảnh. `useFrameRenderer.js` vẽ pixel vào canvas của `AppViewport` bằng WebGL2 hoặc Canvas 2D khi không có WebGL2. Sau khi vẽ, FE chờ `requestAnimationFrame` để gửi `next`. Mỗi viewport chỉ chờ một ảnh tại một thời điểm. Pinia không lưu pixel.
 
+**ROI** là vùng kiểm tra do ứng dụng quản lý theo từng camera. Khi bật **Use ROI for inspection**, Live View vẫn hiển thị toàn bộ frame và phủ một lớp đen mờ lên bốn phía ngoài ROI. Edit, Cancel, Center, Full Frame và Save ROI chỉ thay đổi tọa độ hiển thị được lưu trong `localStorage` của trình duyệt. Frontend không gửi `Width`, `Height`, `OffsetX` hoặc `OffsetY` xuống SDK, không dừng acquisition và không cắt pixel gốc dùng cho Save frame, Histogram hay Sharpness.
+
 Nếu riêng kênh xem ảnh bị ngắt, FE thử mở lại tối đa 5 lần với khoảng chờ tăng dần từ 250 ms đến 5 giây. Sau khi vẽ được ảnh, bộ đếm trở về 0. Lỗi dữ liệu và lỗi vẽ ảnh dừng phiên xem ngay. FE không tự kết nối lại camera hay gọi Start. Có thể dùng **Hide image** rồi **Show image** để mở lại kênh xem.
 
 **Hide image** hoặc rời trang Stream sẽ đóng kênh xem ảnh. Backend vẫn thu và thay thế frame mới nhất. **Show image** mở lại kênh và hiển thị ảnh ngay khi nhận được. Cả **Hide image** và **Show image** đều không mở popup.

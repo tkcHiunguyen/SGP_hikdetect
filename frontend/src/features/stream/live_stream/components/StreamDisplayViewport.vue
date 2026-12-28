@@ -13,15 +13,19 @@ import AppTooltip from '@/components/ui/AppTooltip.vue'
 import AppViewport from '@/components/ui/AppViewport.vue'
 import StreamHistogramChart from './StreamHistogramChart.vue'
 import StreamSharpnessOverlay from './StreamSharpnessOverlay.vue'
+import StreamRoiOverlay from './StreamRoiOverlay.vue'
 
 const props = defineProps({
   crosshair: Boolean,
   grid: Boolean,
   sharpness: Boolean,
   hidden: Boolean,
+  roiEnabled: Boolean,
+  roiEditing: Boolean,
+  roiRect: { type: Object, default: null },
   view: { type: Object, required: true },
 })
-const emit = defineEmits(['frame', 'resize', 'zoom', 'pan'])
+const emit = defineEmits(['frame', 'resize', 'zoom', 'pan', 'roi'])
 const histogramOpen = defineModel('histogramOpen', { type: Boolean, required: true })
 const cameras = useCameraStore()
 const viewport = useTemplateRef('viewport')
@@ -101,7 +105,7 @@ onUnmounted(() => {
 // Mouse wheel and touchpad zoom. Accumulate small deltas around the pointer.
 function handleWheel(event) {
   const { deltaMode, deltaY, timeStamp } = event
-  if (!hasFrame.value || !deltaY || event.ctrlKey || event.metaKey) return
+  if (!hasFrame.value || !deltaY || event.ctrlKey || event.metaKey || event.buttons || event.target?.closest?.('button')) return
   event.preventDefault()
   if (wheelMode !== deltaMode || timeStamp - lastWheelTime > WHEEL_RESET_MS || wheelDelta * deltaY < 0) wheelDelta = 0
   wheelMode = deltaMode
@@ -174,7 +178,7 @@ async function handleFullscreen() {
     :custom-cursor="cursorOnImage"
     :transform="view.transform"
     :pixelated="view.pixelated"
-    @wheel.self="handleWheel"
+    @wheel="handleWheel"
     @pointerdown.self="handlePanStart($event); handleCrosshair($event)"
     @pointermove.self="handlePanMove($event); handleCrosshair($event)"
     @lostpointercapture="handlePanEnd"
@@ -192,6 +196,13 @@ async function handleFullscreen() {
       class="absolute end-2 top-2"
     />
     <AppImageOverlay v-if="point && readout" :crosshair="point" :crosshair-label="readout" />
+    <StreamRoiOverlay
+      :enabled="roiEnabled"
+      :editing="roiEditing"
+      :rect="roiRect"
+      :view="view"
+      @update:rect="emit('roi', $event)"
+    />
     <AppTooltip v-slot="{ descriptionId }" :text="fullscreenLabel" above class="absolute right-2 bottom-2">
       <AppButton
         variant="ghost"

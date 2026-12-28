@@ -1,11 +1,11 @@
 <script setup>
 import caretDoubleLeft from '@/assets/icons/phosphor/caret-double-left.svg'
-import AppPanel from '@/components/ui/AppPanel.vue'
 import AppSidebar from '@/components/ui/AppSidebar.vue'
 import { useStreamStore } from '@/stores/streamStore.js'
 import AutoExposure from './components/AutoExposure.vue'
 import CameraDevice from './components/CameraDevice.vue'
 import ImageQuality from './components/ImageQuality.vue'
+import CameraRoi from './components/CameraRoi.vue'
 
 const stream = useStreamStore()
 </script>
@@ -23,6 +23,6 @@ const stream = useStreamStore()
     <CameraDevice />
     <ImageQuality />
     <AutoExposure />
-    <AppPanel title="ROI" />
+    <CameraRoi />
   </AppSidebar>
 </template>
