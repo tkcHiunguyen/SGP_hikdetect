@@ -1,11 +1,17 @@
 import { defineStore } from 'pinia'
 import { computed, reactive, ref } from 'vue'
 import {
-  connectDevice, disconnectDevice, getAutoExposureStatus, getImageQuality, isDeviceId, isImageQualityValue, rebootCamera,
-  saveCameraUserSet, scanDevices, setAppAutoExposure, setCameraStreaming, setImageQuality,
+  connectDevice, discardCameraRecording, disconnectDevice, getAutoExposureStatus, getImageQuality, getRecordingStatus,
+  isDeviceId, isImageQualityValue, rebootCamera, saveCameraUserSet, scanDevices, setAppAutoExposure, setCameraStreaming,
+  setImageQuality, startCameraRecording, stopCameraRecording,
 } from '../services/camera/cameraApi.js'
 
 const SCAN_COOLDOWN_MS = 5000
+const IDLE_RECORDING = {
+  deviceId: null, connectionId: null, state: 'idle', recording: false, recordingId: null,
+  filename: null, startedAtUnixMs: null, sizeBytes: null, encodedFrames: 0, droppedFrames: 0,
+  durationSeconds: 0, error: null,
+}
 
 function deviceSelectionKey({ device_id: deviceId, transport, mac_address: macAddress, serial }) {
   // ponytail: keep the local key for older servers only. An explicit null means no safe match.
@@ -40,11 +46,16 @@ export const useCameraStore = defineStore('camera', () => {
   const imageQualityLoading = computed(() => imageQualityRead.value !== null)
   const streaming = ref(false)
   const streamAction = ref(null)
+  const recordingStatus = ref({ ...IDLE_RECORDING })
+  const recordingNotice = ref(null)
+  const recordingAction = ref(null)
+  const isRecording = computed(() => recordingStatus.value.recording === true)
   const connectionRevision = ref(0)
   const connectionBusy = computed(() => !!(
     connectingDeviceId.value || disconnectingDeviceId.value || rebootingDeviceId.value || savingUserSet.value
-      || streamAction.value || autoExposureWrite.value
+      || streamAction.value || autoExposureWrite.value || recordingAction.value
   ))
+  const canToggleRecording = computed(() => streaming.value && !!connectionId.value && !connectionBusy.value)
   // Keep Start, Stop and Apply from discarding edits, including the +/- debounce.
   const canToggleStream = computed(() => !!connectedDeviceId.value && !connectionBusy.value
     && !Object.keys(imageQualityDrafts).length && !Object.values(imageQualityPending.value).some(Boolean))
@@ -247,7 +258,70 @@ export const useCameraStore = defineStore('camera', () => {
   }
 
   function clearConnectionStatus() {
+    if (recordingStatus.value.recording) recordingStatus.value = { ...IDLE_RECORDING }
     applyConnectionStatus({ connected: false, streaming: false, device_id: null })
+  }
+
+  // Keep backend MP4 recording state synchronized across tabs and surface download/error notices.
+  function applyRecordingStatus(status) {
+    recordingStatus.value = status
+    if (status.state === 'ready' || status.state === 'error') {
+      recordingNotice.value = status
+    } else if (status.state === 'idle' || status.state === 'recording') {
+      recordingNotice.value = null
+    }
+  }
+
+  function clearRecordingNotice() {
+    recordingNotice.value = null
+  }
+
+  async function requestRecordingToggle() {
+    if (!canToggleRecording.value) return
+    const deviceId = connectedDeviceId.value
+    const id = connectionId.value
+    const start = !isRecording.value
+    recordingAction.value = start ? 'starting' : 'stopping'
+    try {
+      const result = start
+        ? await startCameraRecording(deviceId, id)
+        : await stopCameraRecording(deviceId, id)
+      applyRecordingStatus(result)
+      return result
+    } catch (error) {
+      const message = typeof error.body?.detail === 'string' && error.body.detail
+        ? error.body.detail
+        : (start ? 'Could not start recording.' : 'Could not stop recording.')
+      console.log('[Camera] Recording request failed', error.message, error.body ?? error)
+      try {
+        const verified = await getRecordingStatus()
+        applyRecordingStatus(verified)
+      } catch {
+        // Leave the error modal visible when verification also fails.
+      }
+      if (!recordingNotice.value || (!recordingNotice.value.error && !recordingNotice.value.recordingId)) {
+        recordingNotice.value = { ...IDLE_RECORDING, state: 'error', error: message }
+      }
+      return null
+    } finally {
+      recordingAction.value = null
+    }
+  }
+
+  async function requestDiscardRecording(recordingId) {
+    if (!recordingId) {
+      recordingNotice.value = null
+      return
+    }
+    if (recordingNotice.value?.recordingId === recordingId) recordingNotice.value = null
+    if (recordingStatus.value.recordingId === recordingId && !recordingStatus.value.recording) {
+      recordingStatus.value = { ...IDLE_RECORDING }
+    }
+    try {
+      await discardCameraRecording(recordingId)
+    } catch (error) {
+      console.log('[Camera] DELETE /api/camera/recording-files', error.message)
+    }
   }
 
   // Refresh device list. Enforce one scan at a time and the retry interval.
@@ -264,6 +338,7 @@ export const useCameraStore = defineStore('camera', () => {
       if (devices.value === devicesAtStart) applyDevices(results, 'http')
     } catch (error) {
       console.log('[Camera] GET /api/camera/scan-devices', error.message, error.cause ?? error)
+      return { error: error.message || 'Camera scan failed' }
     } finally {
       scanning.value = false
     }
@@ -304,8 +379,11 @@ export const useCameraStore = defineStore('camera', () => {
     try {
       const result = await setCameraStreaming(deviceId, start)
       if (connectionRevision.value === revisionAtStart) applyConnectionStatus(result)
+      return { ok: true }
     } catch (error) {
       console.log('[Camera] Stream request failed', error.message, error.body ?? error)
+      const detail = typeof error.body?.detail === 'string' && error.body.detail ? error.body.detail : null
+      return { error: detail ?? (start ? 'Could not start stream.' : 'Could not stop stream.') }
     } finally {
       streamAction.value = null
     }
@@ -348,8 +426,8 @@ export const useCameraStore = defineStore('camera', () => {
     }
   }
 
-  const canSaveUserSet = computed(() => canToggleStream.value && !!connectionId.value && !imageQualityLoading.value
-    && Object.values(imageQuality.value).some(Boolean))
+  const canSaveUserSet = computed(() => canToggleStream.value && !isRecording.value && !!connectionId.value
+    && !imageQualityLoading.value && Object.values(imageQuality.value).some(Boolean))
 
   // Save only the confirmed session. Never retry a flash write automatically.
   async function requestUserSetSave(target) {
@@ -376,14 +454,16 @@ export const useCameraStore = defineStore('camera', () => {
   return {
     devices, displayDevices, selectedDeviceIndex, scanning, scanCooldownUntilMs, lastUpdateSource, lastUpdatedAtUnixMs,
     connectingDeviceId, disconnectingDeviceId, rebootingDeviceId, connectedDeviceId, streaming, streamAction,
+    recordingStatus, recordingNotice, recordingAction, isRecording, canToggleRecording,
     connectionId, connectionBusy, connectionState, canToggleStream,
     imageQuality, imageQualityDrafts, imageQualityLoading, imageQualityPending,
     appAutoExposure, requestAutoExposure, requestAutoExposureStatus,
     selectedDevice, connectedDeviceSnapshot, hasScanned,
     requestDeviceScan, requestDeviceConnection, requestDeviceDisconnection, requestDeviceReboot, requestStreamToggle,
+    requestRecordingToggle, requestDiscardRecording, clearRecordingNotice,
     canSaveUserSet, savingUserSet, requestUserSetSave,
     applyDevices, applyConnectionStatus, clearConnectionStatus, selectDevice,
-    applyAutoExposureStatus,
+    applyAutoExposureStatus, applyRecordingStatus,
     requestImageQuality, requestImageQualityChange, cancelImageQualityRead,
   }
 })

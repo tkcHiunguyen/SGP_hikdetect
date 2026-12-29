@@ -130,6 +130,7 @@ export function useCameraPreview(cameras, hidden, viewport, emit) {
       clearTimeout(retryTimer)
       stop?.()
       visibleFrame.value = null
+      renderer?.dispose?.()
       renderer = undefined
     })
   }, { flush: 'post' })

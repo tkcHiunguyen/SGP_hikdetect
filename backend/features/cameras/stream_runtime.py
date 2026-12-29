@@ -3,7 +3,7 @@
 import logging
 from collections.abc import Callable
 from dataclasses import dataclass
-from threading import Condition, Event, Thread
+from threading import Condition, Event, Lock, Thread
 from time import monotonic_ns
 
 logger = logging.getLogger("uvicorn.hik")
@@ -30,6 +30,8 @@ class StreamRuntime:
         self.device_id = device_id
         self.epoch = monotonic_ns() // 1000
         self._ready = Condition()
+        self._sink_lock = Lock()
+        self._frame_sink: Callable[[Frame], None] | None = None
         self._stopped = Event()
         self._first_read_done = Event()
         self._error: Exception | None = None
@@ -40,6 +42,14 @@ class StreamRuntime:
     @property
     def running(self) -> bool:
         return not self._stopped.is_set()
+
+    def latest_frame(self) -> Frame | None:
+        with self._ready:
+            return self._latest if self.running else None
+
+    def set_frame_sink(self, sink: Callable[[Frame], None] | None) -> None:
+        with self._sink_lock:
+            self._frame_sink = sink
 
     def start(self) -> None:
         self._worker.start()
@@ -60,6 +70,13 @@ class StreamRuntime:
                         self._latest = frame
                         self._revision += 1
                         self._ready.notify_all()
+                    with self._sink_lock:
+                        sink = self._frame_sink
+                    if sink is not None:
+                        try:
+                            sink(frame)
+                        except Exception as exc:
+                            logger.warning("Frame sink failed (%s).", exc)
                 if not self._first_read_done.is_set():
                     self._first_read_done.set()
         except Exception as exc:
@@ -70,6 +87,8 @@ class StreamRuntime:
                 self._stopped.set()
                 self._latest = None
                 self._ready.notify_all()
+            with self._sink_lock:
+                self._frame_sink = None
             self._first_read_done.set()
 
     def wait_next(self, after: int) -> tuple[int, Frame | None]:

@@ -1,4 +1,4 @@
-import { createRouter, createWebHashHistory } from 'vue-router'
+import { createRouter, createWebHistory } from 'vue-router'
 import StreamPage from './pages/StreamPage.vue'
 import DetectPage from './pages/DetectPage.vue'
 import ReportPage from './pages/ReportPage.vue'
@@ -13,7 +13,7 @@ export const PAGE_ROUTES = [
 ]
 
 export const router = createRouter({
-  history: createWebHashHistory(),
+  history: createWebHistory(),
   routes: [
     ...PAGE_ROUTES,
     { path: '/:pathMatch(.*)*', redirect: { name: 'stream' } },

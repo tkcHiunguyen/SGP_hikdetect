@@ -1,6 +1,7 @@
 <script setup>
 import { onUnmounted, ref, shallowRef, useTemplateRef, watch } from 'vue'
 import AppPanel from '@/components/ui/AppPanel.vue'
+import { useToast } from '@/components/ui/useToast.js'
 import { useCameraStore } from '@/stores/cameraStore.js'
 import StreamDisplayMetrics from './components/StreamDisplayMetrics.vue'
 import StreamDisplayToolbar from './components/StreamDisplayToolbar.vue'
@@ -9,6 +10,7 @@ import { useViewportZoom } from './useViewportZoom.js'
 import { useRoi } from '../shared/useRoi.js'
 
 const cameras = useCameraStore()
+const toast = useToast()
 const hidden = ref(false)
 const crosshair = ref(false)
 const grid = ref(false)
@@ -51,8 +53,10 @@ async function handleCaptureFrame() {
     url = URL.createObjectURL(png)
     link.href = url
     link.click()
+    toast.success({ title: 'Frame saved', message: link.download })
   } catch (error) {
     console.log('[StreamDisplay] Save frame failed', error)
+    toast.error({ title: 'Save frame failed', message: 'Could not capture the current frame.' })
   } finally {
     if (url) setTimeout(() => URL.revokeObjectURL(url), 0)
     saving.value = false

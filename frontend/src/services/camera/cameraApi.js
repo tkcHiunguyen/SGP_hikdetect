@@ -1,4 +1,4 @@
-import { getJson, postJson } from '../http.js'
+import { deleteJson, getJson, postJson } from '../http.js'
 
 const REQUEST_TIMEOUT_SECONDS = 15
 const SCAN_HTTP_ERRORS = {
@@ -235,6 +235,78 @@ async function postDeviceRelease(path, body) {
     throw new SyntaxError('Invalid disconnection data')
   }
   return result
+}
+
+const RECORDING_STATES = new Set(['idle', 'recording', 'ready', 'error'])
+
+function isRecordingId(id) {
+  return typeof id === 'string' && /^[0-9a-f]{32}$/.test(id)
+}
+
+// Validate MP4 recording snapshots shared by HTTP and Socket.IO.
+export function readRecordingStatus(data) {
+  const {
+    device_id: deviceId = null,
+    connection_id: connectionId = null,
+    state,
+    recording,
+    recording_id: recordingId = null,
+    filename = null,
+    started_at_unix_ms: startedAtUnixMs = null,
+    size_bytes: sizeBytes = null,
+    encoded_frames: encodedFrames = 0,
+    dropped_frames: droppedFrames = 0,
+    duration_seconds: durationSeconds = 0,
+    error = null,
+  } = data ?? {}
+  if (!RECORDING_STATES.has(state) || typeof recording !== 'boolean'
+    || (deviceId !== null && !isDeviceId(deviceId))
+    || (connectionId !== null && !isConnectionId(connectionId))
+    || (recordingId !== null && !isRecordingId(recordingId))
+    || (filename !== null && typeof filename !== 'string')
+    || (startedAtUnixMs !== null && (!Number.isInteger(startedAtUnixMs) || startedAtUnixMs < 0))
+    || (sizeBytes !== null && (!Number.isInteger(sizeBytes) || sizeBytes < 0))
+    || !Number.isInteger(encodedFrames) || encodedFrames < 0
+    || !Number.isInteger(droppedFrames) || droppedFrames < 0
+    || !Number.isFinite(durationSeconds) || durationSeconds < 0
+    || (error !== null && typeof error !== 'string')) {
+    throw new SyntaxError('Invalid recording status')
+  }
+  return {
+    deviceId, connectionId, state, recording, recordingId, filename, startedAtUnixMs,
+    sizeBytes, encodedFrames, droppedFrames, durationSeconds, error,
+  }
+}
+
+export async function getRecordingStatus() {
+  const data = await getJson('/api/camera/recording', AbortSignal.timeout(REQUEST_TIMEOUT_SECONDS * 1000))
+  return readRecordingStatus(data)
+}
+
+export async function startCameraRecording(deviceId, connectionId) {
+  if (!isDeviceId(deviceId) || !isConnectionId(connectionId)) throw new SyntaxError('Invalid camera session')
+  const data = await postJson('/api/camera/start-recording', {
+    device_id: deviceId, connection_id: connectionId,
+  }, AbortSignal.timeout(REQUEST_TIMEOUT_SECONDS * 1000))
+  return readRecordingStatus(data)
+}
+
+export async function stopCameraRecording(deviceId, connectionId) {
+  if (!isDeviceId(deviceId) || !isConnectionId(connectionId)) throw new SyntaxError('Invalid camera session')
+  const data = await postJson('/api/camera/stop-recording', {
+    device_id: deviceId, connection_id: connectionId,
+  }, AbortSignal.timeout(REQUEST_TIMEOUT_SECONDS * 1000))
+  return readRecordingStatus(data)
+}
+
+export async function discardCameraRecording(recordingId) {
+  if (!isRecordingId(recordingId)) throw new SyntaxError('Invalid recording ID')
+  return deleteJson(`/api/camera/recording-files/${recordingId}`, AbortSignal.timeout(REQUEST_TIMEOUT_SECONDS * 1000))
+}
+
+export function getRecordingDownloadUrl(recordingId) {
+  if (!isRecordingId(recordingId)) throw new SyntaxError('Invalid recording ID')
+  return `/api/camera/recording-files/${recordingId}`
 }
 
 // Start acquisition and Stop acquisition must preserve the connected device ID.

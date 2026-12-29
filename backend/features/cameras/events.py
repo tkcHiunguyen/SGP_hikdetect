@@ -6,12 +6,13 @@ from collections import Counter
 from dataclasses import asdict
 
 from ...socket import socket_server
-from .schemas import AutoExposureStatusResponse, CameraConnectionStatus, CameraSummary
+from .schemas import AutoExposureStatusResponse, CameraConnectionStatus, CameraSummary, RecordingStatusResponse
 
 logger = logging.getLogger("uvicorn.hik")
 DEVICE_LIST_EVENT = "camera-devices"
 CONNECTION_EVENT = "camera-connection"
 AUTO_EXPOSURE_EVENT = "camera-auto-exposure"
+RECORDING_EVENT = "camera-recording"
 
 
 class CameraEventPublisher:
@@ -24,6 +25,7 @@ class CameraEventPublisher:
         self._last_devices: Counter[CameraSummary] | None = None
         self._last_connection = CameraConnectionStatus(connected=False, device_id=None)
         self._last_auto_exposure: AutoExposureStatusResponse | None = None
+        self._last_recording = RecordingStatusResponse()
 
     async def _emit(self, event, data, sid) -> bool:
         try:
@@ -73,6 +75,19 @@ class CameraEventPublisher:
                 return
             await self._emit(AUTO_EXPOSURE_EVENT, status.model_dump(), sid)
 
+    async def publish_recording(self, status: RecordingStatusResponse) -> None:
+        """Broadcast recording lifecycle updates so every open tab stays synchronized."""
+        async with self._lock:
+            self._last_recording = status
+            await self._emit(RECORDING_EVENT, status.model_dump(), None)
+
+    async def replay_recording(self, sid: str) -> None:
+        """Replay active recording state to one newly joined tab."""
+        async with self._lock:
+            if self._last_recording.state == "idle":
+                return
+            await self._emit(RECORDING_EVENT, self._last_recording.model_dump(), sid)
+
 
 camera_events = CameraEventPublisher()
 
@@ -87,3 +102,4 @@ def register_camera_socket_handlers(camera_service, publisher: CameraEventPublis
         await publisher.publish_connection(status, sid)
         if status.connected:
             await publisher.replay_auto_exposure(status.device_id, status.connection_id, sid)
+        await publisher.replay_recording(sid)

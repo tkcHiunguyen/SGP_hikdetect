@@ -22,3 +22,7 @@ export function postJson(path, body, signal) {
     signal,
   })
 }
+
+export function deleteJson(path, signal) {
+  return requestJson(path, { method: 'DELETE', signal })
+}

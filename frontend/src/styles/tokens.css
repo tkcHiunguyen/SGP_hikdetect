@@ -35,6 +35,9 @@
   --hk-danger-border: #e52020;
   --hk-danger-text: #650b0b;
   --hk-danger-hover: var(--hk-danger-text);
+  --hk-toast-warning: #ff7a00;
+  --hk-toast-error: #e11d48;
+  --hk-toast-body: #4b5563;
   --hk-button-hover-bg: var(--hk-charcoal);
 
   --hk-toggle-off: var(--hk-hairline);

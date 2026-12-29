@@ -5,8 +5,10 @@ from pydantic import BaseModel, Field, model_validator, with_config
 
 DeviceId = Annotated[str, Field(pattern=r"\S", max_length=128)]
 ConnectionId = Annotated[str, Field(pattern=r"^[0-9a-f]{32}$")]
+RecordingId = Annotated[str, Field(pattern=r"^[0-9a-f]{32}$")]
 GrayTarget = Annotated[int, Field(strict=True, ge=0, le=255)]
 AutoExposureState = Literal["off", "waiting", "adjusting", "stable", "limit", "unchanged", "unsupported_format", "error"]
+RecordingState = Literal["idle", "recording", "ready", "error"]
 
 
 @dataclass(frozen=True)
@@ -116,3 +118,27 @@ class ImageQualityUpdateRequest(DeviceRequest):
 class UserSetSaveResponse(CameraConnectionStatus):
     user_set: Literal["UserSet1"] = "UserSet1"
     startup_set: bool
+
+
+class RecordingRequest(DeviceRequest):
+    connection_id: ConnectionId
+
+
+class RecordingStatusResponse(BaseModel):
+    device_id: DeviceId | None = None
+    connection_id: ConnectionId | None = None
+    state: RecordingState = "idle"
+    recording: bool = False
+    recording_id: RecordingId | None = None
+    filename: str | None = None
+    started_at_unix_ms: int | None = Field(default=None, ge=0)
+    size_bytes: int | None = Field(default=None, ge=0)
+    encoded_frames: int = Field(default=0, ge=0)
+    dropped_frames: int = Field(default=0, ge=0)
+    duration_seconds: float = Field(default=0.0, ge=0)
+    error: str | None = None
+
+
+class DiscardRecordingResponse(BaseModel):
+    discarded: bool
+    recording_id: RecordingId

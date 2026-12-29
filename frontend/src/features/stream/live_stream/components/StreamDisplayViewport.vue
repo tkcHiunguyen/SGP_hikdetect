@@ -1,5 +1,6 @@
 <script setup>
-import { computed, onMounted, onUnmounted, ref, shallowRef, useTemplateRef, watch } from 'vue'
+import { computed, onActivated, onDeactivated, onMounted, onUnmounted, ref, shallowRef, useTemplateRef, watch } from 'vue'
+import { getRecordingDownloadUrl } from '@/services/camera/cameraApi.js'
 import { useCameraStore } from '@/stores/cameraStore.js'
 import { useCameraPreview } from '../useCameraPreview.js'
 import { useFrameAnalysis } from '../useFrameAnalysis.js'
@@ -11,7 +12,9 @@ import AppImageOverlay from '@/components/ui/AppImageOverlay.vue'
 import AppModal from '@/components/ui/AppModal.vue'
 import AppTooltip from '@/components/ui/AppTooltip.vue'
 import AppViewport from '@/components/ui/AppViewport.vue'
+import { useToast } from '@/components/ui/useToast.js'
 import StreamHistogramChart from './StreamHistogramChart.vue'
+import StreamRecordingOverlay from './StreamRecordingOverlay.vue'
 import StreamSharpnessOverlay from './StreamSharpnessOverlay.vue'
 import StreamRoiOverlay from './StreamRoiOverlay.vue'
 
@@ -29,12 +32,22 @@ const emit = defineEmits(['frame', 'resize', 'zoom', 'pan', 'roi'])
 const histogramOpen = defineModel('histogramOpen', { type: Boolean, required: true })
 const cameras = useCameraStore()
 const viewport = useTemplateRef('viewport')
-const hidden = computed(() => props.hidden)
+const pageInactive = ref(false)
+const previewPaused = computed(() => props.hidden || pageInactive.value)
 const isFullscreen = ref(false)
 const fullscreenLabel = computed(() => isFullscreen.value ? 'Exit fullscreen' : 'Fullscreen display')
 const { deviceId, frame, hasFrame, loading, stopping, captureFrame, getPixelReadout } =
-  useCameraPreview(cameras, hidden, viewport, handlePreviewEvent)
+  useCameraPreview(cameras, previewPaused, viewport, handlePreviewEvent)
 defineExpose({ captureFrame })
+
+// Pause live preview and close transient modals when KeepAlive switches away from Stream.
+onDeactivated(() => {
+  pageInactive.value = true
+  histogramOpen.value = false
+})
+onActivated(() => {
+  pageInactive.value = false
+})
 
 // Show sharpness and Show histogram use camera pixels before viewport transforms and overlays.
 const { currentScore, maxScore, histogramBins } = useFrameAnalysis(
@@ -149,6 +162,46 @@ function handleKeydown(event) {
   event.preventDefault()
 }
 
+// Recording download and immediate temporary-file discard actions.
+const toast = useToast()
+const recordingNotice = computed(() => cameras.recordingNotice)
+const recordingSizeLabel = computed(() => {
+  const bytes = recordingNotice.value?.sizeBytes
+  if (bytes == null) return ''
+  return bytes >= 1024 * 1024 ? `${(bytes / (1024 * 1024)).toFixed(2)} MB` : `${Math.max(1, Math.round(bytes / 1024))} KB`
+})
+
+watch(() => cameras.isRecording, (active, previous) => {
+  if (active && !previous) {
+    toast.info({ title: 'Recording started', message: cameras.recordingStatus.filename || 'MP4 recording active.' })
+  }
+})
+
+function handleDownloadRecording() {
+  const notice = recordingNotice.value
+  if (!notice?.recordingId) return
+  const link = document.createElement('a')
+  link.href = getRecordingDownloadUrl(notice.recordingId)
+  link.download = notice.filename || 'hik-recording.mp4'
+  link.click()
+  toast.success({ title: 'Downloading MP4', message: link.download })
+  cameras.clearRecordingNotice()
+}
+
+function handleDiscardRecording() {
+  const notice = recordingNotice.value
+  if (notice?.recordingId) {
+    void cameras.requestDiscardRecording(notice.recordingId)
+    toast.info({ title: 'Recording discarded', message: 'Temporary server file deleted.' })
+  } else {
+    cameras.clearRecordingNotice()
+  }
+}
+
+function handleRecordingModalOpen(open) {
+  if (!open) handleDiscardRecording()
+}
+
 // Fullscreen display and Exit fullscreen. Escape can also change the browser state.
 function handleFullscreenChange(event) {
   isFullscreen.value = document.fullscreenElement === event.currentTarget
@@ -203,6 +256,11 @@ async function handleFullscreen() {
       :view="view"
       @update:rect="emit('roi', $event)"
     />
+    <StreamRecordingOverlay
+      v-if="cameras.isRecording"
+      :started-at-unix-ms="cameras.recordingStatus.startedAtUnixMs"
+      class="absolute start-2 top-2"
+    />
     <AppTooltip v-slot="{ descriptionId }" :text="fullscreenLabel" above class="absolute right-2 bottom-2">
       <AppButton
         variant="ghost"
@@ -219,6 +277,35 @@ async function handleFullscreen() {
   </AppViewport>
   <AppModal v-model:open="histogramOpen" title="Histogram" :width="640" :height="360" show-ok>
     <StreamHistogramChart v-if="histogramOpen" :bins="histogramBins" />
+  </AppModal>
+  <AppModal
+    :open="!!recordingNotice"
+    :title="recordingNotice?.recordingId ? (recordingNotice.error ? 'Recording interrupted' : 'Recording ready') : 'Recording'"
+    :width="420"
+    :show-ok="!recordingNotice?.recordingId"
+    @update:open="handleRecordingModalOpen"
+  >
+    <div v-if="recordingNotice?.recordingId" class="grid gap-1.5">
+      <p v-if="recordingNotice.error" role="alert" class="m-0 font-semibold text-[color:var(--hk-error)]">
+        {{ recordingNotice.error }}
+      </p>
+      <p class="m-0 wrap-anywhere">
+        <strong>{{ recordingNotice.filename }}</strong>
+      </p>
+      <p class="m-0 text-[color:var(--hk-text-muted)] tabular-nums">
+        {{ recordingNotice.durationSeconds.toFixed(1) }} s · {{ recordingNotice.encodedFrames }} frames
+        <template v-if="recordingNotice.droppedFrames"> · {{ recordingNotice.droppedFrames }} dropped</template>
+        <template v-if="recordingSizeLabel"> · {{ recordingSizeLabel }}</template>
+      </p>
+      <p class="m-0 text-[color:var(--hk-text-muted)]">
+        Download to your device now. The temporary file on the server is deleted immediately after download or discard.
+      </p>
+    </div>
+    <p v-else-if="recordingNotice?.error" role="alert" class="m-0">{{ recordingNotice.error }}</p>
+    <template v-if="recordingNotice?.recordingId" #actions>
+      <AppButton compact variant="outline" @click="handleDiscardRecording">Discard</AppButton>
+      <AppButton compact autofocus @click="handleDownloadRecording">Download MP4</AppButton>
+    </template>
   </AppModal>
   <AppDialog loading :open="loading || stopping" :title="stopping ? 'Stopping camera stream' : 'Loading camera stream'" />
 </template>

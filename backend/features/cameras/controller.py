@@ -1,13 +1,15 @@
 import asyncio
 
 from fastapi import HTTPException, Response, WebSocket, WebSocketDisconnect
+from fastapi.responses import FileResponse
+from starlette.background import BackgroundTask
 
 from ...exceptions import AppError
 from .errors import CameraConflictError, CameraNotFoundError, CameraParameterError, RebootCleanupError
 from .schemas import (
     AutoExposureRequest, AutoExposureStatusResponse, CameraConnectionStatus, CameraSummary, ConnectDeviceRequest,
-    ConnectDeviceResponse, ConnectionId, DeviceId, DeviceRequest, ImageQualityResponse, ImageQualityUpdateRequest,
-    RebootDeviceRequest,
+    ConnectDeviceResponse, ConnectionId, DeviceId, DeviceRequest, DiscardRecordingResponse, ImageQualityResponse,
+    ImageQualityUpdateRequest, RebootDeviceRequest, RecordingId, RecordingRequest, RecordingStatusResponse,
     UserSetSaveRequest, UserSetSaveResponse,
 )
 from .service import camera_service
@@ -144,6 +146,55 @@ async def start_camera_stream(request: DeviceRequest) -> CameraConnectionStatus:
 
 async def stop_camera_stream(request: DeviceRequest) -> CameraConnectionStatus:
     return await _set_streaming(request, False)
+
+
+async def get_camera_recording(response: Response) -> RecordingStatusResponse:
+    """Return the active or latest temporary recording state."""
+    response.headers["Cache-Control"] = "no-store"
+    return await camera_service.recording_status()
+
+
+async def start_camera_recording(request: RecordingRequest, response: Response) -> RecordingStatusResponse:
+    """Start an MP4 recording worker for the active streaming session."""
+    response.headers["Cache-Control"] = "no-store"
+    try:
+        return await camera_service.start_recording(request.device_id, request.connection_id)
+    except CameraConflictError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    except (OSError, RuntimeError) as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+
+
+async def stop_camera_recording(request: RecordingRequest, response: Response) -> RecordingStatusResponse:
+    """Flush and close the active MP4 recording and expose its one-time download ID."""
+    response.headers["Cache-Control"] = "no-store"
+    try:
+        return await camera_service.stop_recording(request.device_id, request.connection_id)
+    except CameraConflictError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    except (OSError, RuntimeError) as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+
+
+async def download_camera_recording(recording_id: RecordingId) -> FileResponse:
+    """Stream a completed temporary MP4 to the client and delete it immediately afterwards."""
+    try:
+        path, filename, cleanup = await camera_service.acquire_recording_download(recording_id)
+    except CameraNotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    return FileResponse(
+        path,
+        media_type="video/mp4",
+        filename=filename,
+        headers={"Cache-Control": "no-store"},
+        background=BackgroundTask(cleanup),
+    )
+
+
+async def discard_camera_recording(recording_id: RecordingId, response: Response) -> DiscardRecordingResponse:
+    """Delete an un-downloaded temporary MP4 recording immediately."""
+    response.headers["Cache-Control"] = "no-store"
+    return await camera_service.discard_recording(recording_id)
 
 
 async def stream_camera_frames(websocket: WebSocket) -> None:

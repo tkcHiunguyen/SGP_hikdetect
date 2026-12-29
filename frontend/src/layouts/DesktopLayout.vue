@@ -1,4 +1,5 @@
 <script setup>
+import AppToast from '@/components/ui/AppToast.vue'
 import AppHeader from './AppHeader.vue'
 </script>
 
@@ -8,6 +9,7 @@ import AppHeader from './AppHeader.vue'
     <main class="grid min-h-0 min-w-0 flex-1 grid-cols-[minmax(0,1fr)] grid-rows-[minmax(0,1fr)] overflow-clip">
       <slot />
     </main>
+    <AppToast />
   </div>
 </template>
 

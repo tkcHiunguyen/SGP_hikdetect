@@ -36,6 +36,11 @@ của camera cho máy chủ đó. `service.py` chỉ gọi adapter đã được
 | POST | `/api/camera/reboot-device` | `reboot_camera_device` | Available |
 | POST | `/api/camera/start-stream` | `start_camera_stream` | Available |
 | POST | `/api/camera/stop-stream` | `stop_camera_stream` | Available |
+| GET | `/api/camera/recording` | `get_camera_recording` | Available |
+| POST | `/api/camera/start-recording` | `start_camera_recording` | Available |
+| POST | `/api/camera/stop-recording` | `stop_camera_recording` | Available |
+| GET | `/api/camera/recording-files/{recording_id}` | `download_camera_recording` | Available |
+| DELETE | `/api/camera/recording-files/{recording_id}` | `discard_camera_recording` | Available |
 
 GET `/api/camera/scan-devices` and Socket.IO `camera-devices` return the same `device_id` for each camera. GigE uses `GigE:mac:<MAC>`, USB3 uses `USB3:guid:<GUID>`, and either can fall back to `<transport>:serial:<serial>`. Missing or ambiguous IDs are `null`. The backend keeps a copy of the SDK device information for each unique ID from the last successful scan.
 
@@ -177,6 +182,14 @@ Metadata của mỗi ảnh còn có bốn trường tùy chọn. Backend đọc 
 | `bandwidth_mbps` | Số byte của ảnh gốc (`nFrameLenEx` hoặc `nFrameLen`) × số ảnh thu được mỗi giây × 8 / 1.000.000. FE hiển thị một chữ số thập phân, đơn vị Mbps. |
 
 Mỗi phiên thu bắt đầu đo từ ảnh hợp lệ đầu tiên. Sau ít nhất một giây, backend chia số ảnh hợp lệ nhận thêm cho thời gian thực tế đã trôi qua và bắt đầu khoảng đo mới. Trong lúc chờ kết quả đầu tiên, BW là `null`. Tốc độ đo này chỉ dùng cho BW. Ô FPS vẫn hiển thị `ResultingFrameRate` do camera trả về.
+
+## Recording (MP4 tạm thời)
+
+`POST /api/camera/start-recording` nhận `{"device_id", "connection_id"}` khi camera đang `streaming` và đã có frame đầu tiên. Backend chạy một worker thread nền tách khỏi luồng đọc ảnh MVS, hàng đợi có giới hạn (tối đa 8 frame / 64 MB) để không cản Live View và pipe pixel thô sang FFmpeg H.264 fragmented MP4 trong `storage/recordings/tmp/`. Binary FFmpeg được cài sẵn qua `imageio-ffmpeg` trong `requirements.txt` (có thể ghi đè bằng `FFMPEG_PATH` trong `.env` hoặc `vendor/ffmpeg/ffmpeg.exe`).
+
+`POST /api/camera/stop-recording` flush và đóng file MP4, phát trạng thái qua Socket.IO `camera-recording`, rồi trả `recording_id` (UUID 32 ký tự hex) dùng một lần. Client tải file qua `GET /api/camera/recording-files/{recording_id}` hoặc hủy qua `DELETE /api/camera/recording-files/{recording_id}`. **Server xóa file tạm ngay lập tức** sau khi gửi xong response tải xuống, khi hủy, khi bắt đầu lượt quay mới, hoặc khi tắt/khởi động lại backend.
+
+Trong lúc đang quay, **Apply UserSet1** và **Reboot Camera** trả HTTP `409`; **Stop acquisition**, **Disconnect** và mất kết nối đột ngột tự dừng và đóng file trước khi ngắt. Lỗi đĩa đầy (`< 128 MB`), đổi kích thước/định dạng frame hoặc lỗi FFmpeg chỉ dừng job quay và phát `state = "error"` qua `camera-recording`, không làm dừng Live View.
 
 ## Kiểm tra
 

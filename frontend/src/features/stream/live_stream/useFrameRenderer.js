@@ -38,13 +38,14 @@ function createTextureRenderer(gl) {
   gl.useProgram(program)
   const layout = gl.getUniformLocation(program, 'layoutId')
   const maxSize = gl.getParameter(gl.MAX_TEXTURE_SIZE)
-  gl.bindTexture(gl.TEXTURE_2D, gl.createTexture())
+  const texture = gl.createTexture()
+  gl.bindTexture(gl.TEXTURE_2D, texture)
   gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1)
   gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR)
   gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE)
   gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE)
   let previousFormat
-  return ({ width, height, pixel_format: format }, pixels, resized) => {
+  function draw({ width, height, pixel_format: format }, pixels, resized) {
     if (width > maxSize || height > maxSize) throw new Error('Frame exceeds WebGL texture size')
     const mono = format === 'mono8'
     const source = mono ? gl.RED : gl.RGB
@@ -58,12 +59,22 @@ function createTextureRenderer(gl) {
     }
     drawTexture(gl)
   }
+
+  function dispose() {
+    if (!gl.isContextLost?.()) {
+      gl.deleteTexture?.(texture)
+      gl.deleteProgram?.(program)
+      gl.getExtension?.('WEBGL_lose_context')?.loseContext?.()
+    }
+  }
+
+  return { draw, dispose }
 }
 
 // Canvas 2D fallback. Expand camera pixels into a reusable RGBA buffer.
 function createCanvasRenderer(context) {
   let image
-  return ({ width, height, pixel_format: format }, pixels, resized) => {
+  function draw({ width, height, pixel_format: format }, pixels, resized) {
     if (!image || resized) image = context.createImageData(width, height)
     const channels = format === 'mono8' ? 1 : 3
     const r = format === 'bgr8' ? 2 : 0
@@ -76,19 +87,25 @@ function createCanvasRenderer(context) {
     }
     context.putImageData(image, 0, 0)
   }
+
+  function dispose() {
+    image = null
+  }
+
+  return { draw, dispose }
 }
 
 // Allocate the canvas at camera resolution. Viewport zoom only changes its display size.
 export function useFrameRenderer(canvas) {
   const gl = canvas.getContext('webgl2', { alpha: false, antialias: false })
-  const render = gl ? createTextureRenderer(gl) : createCanvasRenderer(canvas.getContext('2d', { alpha: false }))
+  const backend = gl ? createTextureRenderer(gl) : createCanvasRenderer(canvas.getContext('2d', { alpha: false }))
   function draw(info, pixels) {
     const resized = canvas.width !== info.width || canvas.height !== info.height
     if (resized) {
       canvas.width = info.width
       canvas.height = info.height
     }
-    render(info, pixels, resized)
+    backend.draw(info, pixels, resized)
   }
 
   // Save frame. WebGL can discard the drawing buffer after display, but keeps the texture.
@@ -98,5 +115,5 @@ export function useFrameRenderer(canvas) {
     return new Promise(resolve => canvas.toBlob(resolve, 'image/png'))
   }
 
-  return { draw, captureFrame }
+  return { draw, captureFrame, dispose: backend.dispose }
 }

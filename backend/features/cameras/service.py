@@ -2,14 +2,23 @@
 
 import asyncio
 import logging
+import time
+from collections.abc import Callable
 from dataclasses import asdict
+from pathlib import Path
+from uuid import uuid4
 
 from . import mvs
-from .events import CameraEventPublisher, camera_events
 from .errors import CameraConflictError, CameraNotFoundError
+from .events import CameraEventPublisher, camera_events
+from .recorder import (
+    FFmpegMp4Writer, RecordingFileManager, RecordingResult, VideoRecorder, build_download_filename,
+    choose_recording_fps,
+)
 from .schemas import (
     AutoExposureRequest, AutoExposureStatusResponse, CameraConnectionStatus, CameraSummary, ConnectDeviceRequest,
-    ImageQualityResponse, ImageQualityUpdateRequest, UserSetSaveRequest, UserSetSaveResponse,
+    DiscardRecordingResponse, ImageQualityResponse, ImageQualityUpdateRequest, RecordingStatusResponse,
+    UserSetSaveRequest, UserSetSaveResponse,
 )
 from .stream_runtime import StreamRuntime
 
@@ -17,10 +26,25 @@ logger = logging.getLogger("uvicorn.hik")
 
 
 class CameraService:
-    def __init__(self, events: CameraEventPublisher | None = None):
+    def __init__(
+        self,
+        events: CameraEventPublisher | None = None,
+        *,
+        recording_files: RecordingFileManager | None = None,
+        writer_factory: Callable = FFmpegMp4Writer,
+    ):
         self._device_lock = asyncio.Lock()
         self._devices: list[CameraSummary] | None = None
         self._events = events if events is not None else CameraEventPublisher()
+        self._recording_files = recording_files if recording_files is not None else RecordingFileManager()
+        self._writer_factory = writer_factory
+        self._recorder: VideoRecorder | None = None
+        self._recording_stream: StreamRuntime | None = None
+        self._recording_status = RecordingStatusResponse()
+        self._background_tasks: set[asyncio.Task] = set()
+
+    def startup(self) -> None:
+        self._recording_files.cleanup_directory()
 
     async def scan_devices(self) -> list[CameraSummary]:
         async with self._device_lock:
@@ -42,6 +66,180 @@ class CameraService:
     async def _publish_connection(self, status: CameraConnectionStatus) -> CameraConnectionStatus:
         await self._events.publish_connection(status)
         return status
+
+    async def _publish_recording(self, status: RecordingStatusResponse) -> RecordingStatusResponse:
+        self._recording_status = status
+        await self._events.publish_recording(status)
+        return status
+
+    def _device_label(self, device_id: str) -> str:
+        match = next((device for device in self._devices or () if device.device_id == device_id), None)
+        return (match.serial or match.model) if match is not None else device_id
+
+    def _result_to_status(self, result: RecordingResult) -> RecordingStatusResponse:
+        has_file = self._recording_files.register(result)
+        state = "error" if result.error else ("ready" if has_file else "error")
+        return RecordingStatusResponse(
+            device_id=result.device_id,
+            connection_id=result.connection_id,
+            state=state,
+            recording=False,
+            recording_id=result.recording_id if has_file else None,
+            filename=result.filename if has_file else None,
+            size_bytes=result.size_bytes if has_file else None,
+            encoded_frames=result.encoded_frames,
+            dropped_frames=result.dropped_frames,
+            duration_seconds=result.duration_seconds,
+            error=result.error or (None if has_file else "Recording output file is unavailable."),
+        )
+
+    async def _finalize_active_recording_locked(self, reason: str | None = None) -> RecordingStatusResponse | None:
+        recorder = self._recorder
+        if recorder is None:
+            return None
+        stream = self._recording_stream
+        if stream is not None:
+            stream.set_frame_sink(None)
+        self._recorder = None
+        self._recording_stream = None
+        result = await asyncio.to_thread(recorder.stop, reason)
+        return await self._publish_recording(self._result_to_status(result))
+
+    def _schedule_recorder_finish(self, loop: asyncio.AbstractEventLoop, recorder: VideoRecorder,
+                                  result: RecordingResult) -> None:
+        def enqueue() -> None:
+            task = loop.create_task(self._on_recorder_finished(recorder, result))
+            self._background_tasks.add(task)
+            task.add_done_callback(self._background_tasks.discard)
+
+        try:
+            loop.call_soon_threadsafe(enqueue)
+        except RuntimeError:
+            pass
+
+    async def _on_recorder_finished(self, recorder: VideoRecorder, result: RecordingResult) -> None:
+        async with self._device_lock:
+            if self._recorder is not recorder:
+                return
+            if self._recording_stream is not None:
+                self._recording_stream.set_frame_sink(None)
+            self._recorder = None
+            self._recording_stream = None
+            await self._publish_recording(self._result_to_status(result))
+
+    async def recording_status(self) -> RecordingStatusResponse:
+        async with self._device_lock:
+            status = self._recording_status
+            if not status.recording and status.recording_id and not self._recording_files.has_file(status.recording_id):
+                self._recording_status = RecordingStatusResponse()
+            return self._recording_status
+
+    async def start_recording(self, device_id: str, connection_id: str) -> RecordingStatusResponse:
+        async with self._device_lock:
+            status = await asyncio.to_thread(mvs.connection_status)
+            if not status.connected or status.device_id != device_id or status.connection_id != connection_id:
+                raise CameraConflictError("The confirmed camera connection is no longer active.")
+            stream = mvs.current_stream()
+            if not status.streaming or stream is None or not stream.running:
+                raise CameraConflictError("Start camera acquisition before recording.")
+            if self._recorder is not None:
+                raise CameraConflictError("A recording is already active.")
+            latest = stream.latest_frame()
+            if latest is None:
+                raise CameraConflictError("Waiting for the first camera frame before recording.")
+
+            self._recording_files.clear_previous()
+            recording_id = uuid4().hex
+            filename = build_download_filename(self._device_label(device_id))
+            path = self._recording_files.directory / f"{recording_id}.mp4"
+            fps = choose_recording_fps(latest.fps)
+            loop = asyncio.get_running_loop()
+            recorder: VideoRecorder | None = None
+
+            def on_finish(result: RecordingResult) -> None:
+                if recorder is not None:
+                    self._schedule_recorder_finish(loop, recorder, result)
+
+            try:
+                recorder = VideoRecorder(
+                    device_id=device_id,
+                    connection_id=connection_id,
+                    path=path,
+                    filename=filename,
+                    width=latest.width,
+                    height=latest.height,
+                    pixel_format=latest.pixel_format,
+                    fps=fps,
+                    recording_id=recording_id,
+                    writer_factory=self._writer_factory,
+                    on_finish=on_finish,
+                )
+            except ValueError as exc:
+                raise CameraConflictError(str(exc)) from exc
+
+            try:
+                await asyncio.to_thread(recorder.start)
+            except Exception:
+                path.unlink(missing_ok=True)
+                raise
+
+            self._recorder = recorder
+            self._recording_stream = stream
+            stream.set_frame_sink(recorder.enqueue)
+            return await self._publish_recording(RecordingStatusResponse(
+                device_id=device_id,
+                connection_id=connection_id,
+                state="recording",
+                recording=True,
+                recording_id=recording_id,
+                filename=filename,
+                started_at_unix_ms=time.time_ns() // 1_000_000,
+            ))
+
+    async def stop_recording(self, device_id: str, connection_id: str) -> RecordingStatusResponse:
+        async with self._device_lock:
+            recorder = self._recorder
+            if recorder is None:
+                if self._recording_status.state == "idle":
+                    return self._recording_status
+                if (
+                    self._recording_status.device_id == device_id
+                    and self._recording_status.connection_id == connection_id
+                ):
+                    return self._recording_status
+                status = await asyncio.to_thread(mvs.connection_status)
+                if status.connected and status.device_id == device_id and status.connection_id == connection_id:
+                    return RecordingStatusResponse(device_id=device_id, connection_id=connection_id, state="idle")
+                raise CameraConflictError("The confirmed camera connection is no longer active.")
+            if recorder.device_id != device_id or recorder.connection_id != connection_id:
+                raise CameraConflictError("The confirmed camera connection is no longer active.")
+            final = await self._finalize_active_recording_locked()
+            if final is None:
+                raise RuntimeError("Recording could not be finalized.")
+            if final.error and final.recording_id is None:
+                raise RuntimeError(final.error)
+            return final
+
+    async def acquire_recording_download(self, recording_id: str) -> tuple[Path, str, Callable[[], None]]:
+        async with self._device_lock:
+            acquired = self._recording_files.acquire_download(recording_id)
+            if acquired is None:
+                raise CameraNotFoundError("Recording file is no longer available.")
+            _, _, cleanup = acquired
+            try:
+                if self._recording_status.recording_id == recording_id and not self._recording_status.recording:
+                    await self._publish_recording(RecordingStatusResponse())
+            except Exception:
+                cleanup()
+                raise
+            return acquired
+
+    async def discard_recording(self, recording_id: str) -> DiscardRecordingResponse:
+        async with self._device_lock:
+            discarded = self._recording_files.discard(recording_id)
+            if self._recording_status.recording_id == recording_id and not self._recording_status.recording:
+                await self._publish_recording(RecordingStatusResponse())
+            return DiscardRecordingResponse(discarded=discarded, recording_id=recording_id)
 
     async def connection_status(self) -> CameraConnectionStatus:
         async with self._device_lock:
@@ -79,7 +277,11 @@ class CameraService:
 
     async def refresh_connection_status(self) -> CameraConnectionStatus:
         async with self._device_lock:
-            return await self._publish_connection(await asyncio.to_thread(mvs.connection_status))
+            status = await asyncio.to_thread(mvs.connection_status)
+            if self._recorder is not None and (not status.connected or not status.streaming):
+                reason = "Camera disconnected during recording." if not status.connected else "Camera stream stopped during recording."
+                await self._finalize_active_recording_locked(reason)
+            return await self._publish_connection(status)
 
     async def connect_device(self, request: ConnectDeviceRequest) -> CameraConnectionStatus:
         async with self._device_lock:
@@ -106,6 +308,8 @@ class CameraService:
 
     async def set_streaming(self, device_id: str, enabled: bool) -> CameraConnectionStatus:
         async with self._device_lock:
+            if not enabled and self._recorder is not None and self._recorder.device_id == device_id:
+                await self._finalize_active_recording_locked()
             try:
                 status = await asyncio.to_thread(mvs.set_streaming, device_id, enabled)
             except ValueError as exc:
@@ -120,6 +324,8 @@ class CameraService:
 
     async def reboot_device(self, device_id: str, connection_id: str) -> CameraConnectionStatus:
         async with self._device_lock:
+            if self._recorder is not None:
+                raise CameraConflictError("Stop recording before rebooting the camera.")
             try:
                 await asyncio.to_thread(mvs.reboot_device, device_id, connection_id)
             except ValueError as exc:
@@ -131,6 +337,8 @@ class CameraService:
 
     async def save_user_set(self, request: UserSetSaveRequest) -> UserSetSaveResponse:
         async with self._device_lock:
+            if self._recorder is not None:
+                raise CameraConflictError("Stop recording before saving UserSet1.")
             try:
                 result = await asyncio.to_thread(mvs.save_user_set, request)
             except ValueError as exc:
@@ -144,6 +352,8 @@ class CameraService:
 
     async def disconnect_device(self, device_id: str) -> CameraConnectionStatus:
         async with self._device_lock:
+            if self._recorder is not None and self._recorder.device_id == device_id:
+                await self._finalize_active_recording_locked()
             try:
                 await asyncio.to_thread(mvs.disconnect_device, device_id)
             except ValueError as exc:
@@ -152,6 +362,17 @@ class CameraService:
 
     def shutdown(self) -> None:
         try:
+            if self._recording_stream is not None:
+                self._recording_stream.set_frame_sink(None)
+                self._recording_stream = None
+            if self._recorder is not None:
+                try:
+                    self._recorder.stop("Backend shutting down.")
+                except Exception as exc:
+                    logger.warning("Could not stop active recording during shutdown (%s).", exc)
+                self._recorder = None
+            self._recording_files.cleanup_directory()
+            self._recording_status = RecordingStatusResponse()
             mvs.close_sdk()
         finally:
             self._devices = None

@@ -14,6 +14,7 @@ logger = logging.getLogger("uvicorn.hik")
 
 @asynccontextmanager
 async def app_lifespan(_app: FastAPI):
+    camera_service.startup()
     for feature_router in FEATURE_ROUTERS:
         logger.info("Loaded router %s%s", api.prefix, feature_router.prefix)
     stop = asyncio.Event()

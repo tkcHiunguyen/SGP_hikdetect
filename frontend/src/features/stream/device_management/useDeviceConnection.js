@@ -1,8 +1,10 @@
 import { nextTick, onScopeDispose, ref } from 'vue'
+import { useToast } from '../../../components/ui/useToast.js'
 
 const MIN_CONNECTION_LOADING_MS = 1000
 
 export function useDeviceConnection(cameras) {
+  const toast = useToast()
   const connectionNotice = ref('')
   let closeTimer
   onScopeDispose(() => {
@@ -28,16 +30,29 @@ export function useDeviceConnection(cameras) {
       : cameras.requestDeviceConnection(device)
     if (!cameras.connectionBusy) return request
 
+    const label = device.model || device.serial || device.ip || device.device_id
     const action = disconnect ? 'Disconnecting from' : 'Connecting to'
-    connectionNotice.value = `${action} ${device.model || device.serial || device.ip || device.device_id}`
+    connectionNotice.value = `${action} ${label}`
     await nextTick()
     const earliestCloseMs = performance.now() + MIN_CONNECTION_LOADING_MS
+    let result = null
     try {
-      return await request
+      result = await request
+      return result
     } finally {
       if (connectionNotice.value) {
         const remainingMs = Math.ceil(earliestCloseMs - performance.now())
-        closeTimer = setTimeout(() => { connectionNotice.value = '' }, Math.max(0, remainingMs))
+        closeTimer = setTimeout(() => {
+          connectionNotice.value = ''
+          if (disconnect) {
+            if (result) toast.info({ title: 'Camera disconnected', message: label })
+            else toast.error({ title: 'Disconnect failed', message: label })
+          } else if (result) {
+            toast.success({ title: 'Camera connected', message: label })
+          } else {
+            toast.error({ title: 'Connection failed', message: label })
+          }
+        }, Math.max(0, remainingMs))
       }
     }
   }

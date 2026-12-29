@@ -1,8 +1,10 @@
 import { getCurrentScope, onScopeDispose, ref } from 'vue'
+import { useToast } from '../../../components/ui/useToast.js'
 
 const MS_PER_SECOND = 1000
 
 export function useDeviceScan(cameras) {
+  const toast = useToast()
   const scope = getCurrentScope()
   const retrySeconds = ref(0)
   const retryId = ref(0)
@@ -32,7 +34,9 @@ export function useDeviceScan(cameras) {
   async function handleRefresh() {
     handleDismissRetry()
     const result = await cameras.requestDeviceScan()
-    if (scope.active && result?.retryAtMs) showRetryNotice(result.retryAtMs)
+    if (!scope.active) return
+    if (result?.retryAtMs) showRetryNotice(result.retryAtMs)
+    else if (result?.error) toast.error({ title: 'Camera scan failed', message: result.error })
   }
 
   return { handleRefresh, retrySeconds, retryId, handleDismissRetry }

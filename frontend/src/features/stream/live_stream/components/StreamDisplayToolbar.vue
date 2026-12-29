@@ -25,10 +25,12 @@ import AppButton from '@/components/ui/AppButton.vue'
 import AppIcon from '@/components/ui/AppIcon.vue'
 import AppToolbar from '@/components/ui/AppToolbar.vue'
 import AppTooltip from '@/components/ui/AppTooltip.vue'
+import { useToast } from '@/components/ui/useToast.js'
 
 const props = defineProps({ captureDisabled: Boolean, zoom: { type: Object, required: true } })
 const emit = defineEmits(['capture', 'histogram', 'zoom', 'rotate'])
 const cameras = useCameraStore()
+const toast = useToast()
 const hidden = defineModel('hidden', { type: Boolean, default: false })
 const crosshair = defineModel('crosshair', { type: Boolean, default: false })
 const grid = defineModel('grid', { type: Boolean, default: false })
@@ -71,6 +73,15 @@ function handleShowHistogram() {
   emit('histogram')
 }
 
+// Start or stop acquisition and report failures without blocking the toolbar.
+async function handleStreamToggle() {
+  const starting = !cameras.streaming
+  const result = await cameras.requestStreamToggle()
+  if (result?.error) {
+    toast.error({ title: starting ? 'Start stream failed' : 'Stop stream failed', message: result.error })
+  }
+}
+
 // Button labels and icons. Tools without run or alternate only display a tooltip and icon.
 const toolGroups = reactive([
   {
@@ -80,7 +91,7 @@ const toolGroups = reactive([
       {
         active: computed(() => cameras.streaming),
         disabled: computed(() => !cameras.canToggleStream),
-        run: cameras.requestStreamToggle,
+        run: handleStreamToggle,
         label: 'Start acquisition', icon: renderContinuously, motion: 'play',
         alternate: { label: 'Stop acquisition', icon: stop, motion: 'stop' },
       },
@@ -95,6 +106,9 @@ const toolGroups = reactive([
         disabled: computed(() => props.captureDisabled || cameras.connectionBusy),
       },
       {
+        active: computed(() => cameras.isRecording),
+        disabled: computed(() => !cameras.canToggleRecording),
+        run: cameras.requestRecordingToggle,
         label: 'Start recording', icon: record, motion: 'pulse',
         alternate: { label: 'Stop recording', icon: stopCircle, motion: 'stop', color: 'var(--hk-danger-border)' },
       },

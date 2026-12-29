@@ -4,7 +4,10 @@ import AppNumberInput from '@/components/ui/AppNumberInput.vue'
 import AppPanel from '@/components/ui/AppPanel.vue'
 import AppSlider from '@/components/ui/AppSlider.vue'
 import AppToggle from '@/components/ui/AppToggle.vue'
+import { useToast } from '@/components/ui/useToast.js'
 import { useRoi } from '../../shared/useRoi.js'
+
+const toast = useToast()
 
 const {
   frameSize, enabled, editing, draft, ready, canEdit,
@@ -25,7 +28,11 @@ function handleOffsetX(value) { updateDraft('x', value) }
 function handleOffsetY(value) { updateDraft('y', value) }
 function handleCenter() { center() }
 function handleFullFrame() { fullFrame() }
-function handleSave() { save() }
+function handleSave() {
+  const current = draft.value
+  save()
+  if (current) toast.success({ title: 'ROI saved', message: `${current.width} × ${current.height} px` })
+}
 </script>
 
 <template>

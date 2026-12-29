@@ -18,10 +18,11 @@ from ...socket import socket_server
 from . import controller, mvs, tasks
 from .auto_exposure import SAMPLE_FRAME_INTERVAL, AutoExposure
 from .events import camera_events
+from .recorder import RecordingFileManager, VideoRecorder, find_ffmpeg
 from .router import camera_router
 from .schemas import AutoExposureStatusResponse, CameraConnectionStatus, ConnectDeviceRequest
 from .service import CameraService, camera_service
-from .stream_runtime import Frame
+from .stream_runtime import Frame, StreamRuntime
 
 OFFLINE = {"connected": False, "device_id": None, "connection_id": None, "streaming": False}
 QUALITY = {"exposure_us": 200, "gain_db": 2, "frame_rate": 60}
@@ -1430,3 +1431,232 @@ class CameraApiTests(unittest.IsolatedAsyncioTestCase):
             emit.assert_awaited_with("camera-devices", [asdict(camera)], to="new-client")
             await service.scan_devices()
             emit.assert_awaited_with("camera-devices", [], to=None)
+
+
+
+class _FakeMp4Writer:
+    def __init__(self, path, width, height, fps, pixel_format, *, fail_write=False):
+        self.path = Path(path)
+        self.width = width
+        self.height = height
+        self.fps = fps
+        self.pixel_format = pixel_format
+        self.fail_write = fail_write
+        self.frames = 0
+        self.aborted = False
+
+    def open(self):
+        self.path.write_bytes(b"")
+
+    def write(self, pixels):
+        if self.fail_write:
+            raise RuntimeError("Simulated encoder write error")
+        self.frames += 1
+        with self.path.open("ab") as handle:
+            handle.write(pixels)
+
+    def abort(self):
+        self.aborted = True
+
+    def close(self):
+        pass
+
+
+async def _raw_camera_request(method: str, path: str, payload=None):
+    scope = {
+        "type": "http", "method": method, "query_string": b"",
+        "path": "/api/camera/" + path,
+        "headers": [(b"content-type", b"application/json")],
+    }
+    body_bytes = b"" if payload is None else json.dumps(payload).encode()
+    receive = AsyncMock(return_value={"type": "http.request", "body": body_bytes})
+    send = AsyncMock()
+    await app(scope, receive, send)
+    messages = [event.args[0] for event in send.await_args_list]
+    status = messages[0]["status"]
+    content = b"".join(msg.get("body", b"") for msg in messages[1:])
+    return status, content
+
+
+class CameraRecordingTests(unittest.IsolatedAsyncioTestCase):
+    async def asyncSetUp(self):
+        self.temp_dir = TemporaryDirectory()
+        self.files = RecordingFileManager(Path(self.temp_dir.name))
+        self.session = {"device_id": "GigE:mac:02:AB:CD:EF:00:01", "connection_id": "a" * 32}
+        self.live_status = CameraConnectionStatus(
+            connected=True, device_id=self.session["device_id"],
+            connection_id=self.session["connection_id"], streaming=True,
+        )
+        self.frame_event = Event()
+        self.frames_to_emit = [Frame(1, 1700000000000, 16, 16, "mono8", bytes(256), fps=30.0)]
+        self.service = CameraService(
+            camera_events, recording_files=self.files, writer_factory=_FakeMp4Writer,
+        )
+        self.service_patch = patch.object(controller, "camera_service", self.service)
+        self.service_patch.start()
+        camera_events.reset()
+
+    async def asyncTearDown(self):
+        self.service.shutdown()
+        self.service_patch.stop()
+        self.temp_dir.cleanup()
+
+    def _make_stream(self):
+        queue = list(self.frames_to_emit)
+        sent_first = Event()
+
+        def read(ready):
+            if queue:
+                frame = queue.pop(0)
+                sent_first.set()
+                return frame
+            self.frame_event.wait(timeout=0.05)
+            self.frame_event.clear()
+            return queue.pop(0) if queue else None
+
+        stream = StreamRuntime(self.session["device_id"], read)
+        stream.start()
+        sent_first.wait(timeout=1.0)
+        return stream, queue
+
+    async def test_recording_lifecycle_download_deletes_file_immediately(self):
+        stream, queue = self._make_stream()
+        try:
+            with (
+                patch.object(mvs, "connection_status", return_value=self.live_status),
+                patch.object(mvs, "current_stream", return_value=stream),
+                patch.object(socket_server, "emit", new_callable=AsyncMock) as emit,
+            ):
+                code, started = await camera_request(self.session, "start-recording")
+                self.assertEqual(code, 200)
+                self.assertEqual(started["state"], "recording")
+                self.assertTrue(started["recording"])
+                emit.assert_awaited_with("camera-recording", started, to=None)
+
+                # Reboot and UserSet1 save are blocked with 409 while recording is active.
+                self.assertEqual((await camera_request(self.session, "reboot-device"))[0], 409)
+                save_payload = dict(self.session, streaming=True, expected_image_quality=QUALITY)
+                self.assertEqual((await camera_request(save_payload, "user-set-save"))[0], 409)
+
+                # Push frames to the active stream and stop recording.
+                for idx in range(2, 5):
+                    queue.append(Frame(idx, 1700000000000 + idx * 40, 16, 16, "mono8", bytes([idx]) * 256, fps=30.0))
+                    self.frame_event.set()
+                    await asyncio.sleep(0.04)
+
+                code, stopped = await camera_request(self.session, "stop-recording")
+                self.assertEqual(code, 200)
+                self.assertEqual(stopped["state"], "ready")
+                self.assertFalse(stopped["recording"])
+                self.assertGreaterEqual(stopped["encoded_frames"], 1)
+                recording_id = stopped["recording_id"]
+                self.assertIsNotNone(recording_id)
+                temp_path = Path(self.temp_dir.name) / f"{recording_id}.mp4"
+                self.assertTrue(temp_path.is_file())
+
+                # One-time download streams the file and deletes it immediately afterwards.
+                dl_status, dl_body = await _raw_camera_request("GET", f"recording-files/{recording_id}")
+                self.assertEqual(dl_status, 200)
+                self.assertGreater(len(dl_body), 0)
+                self.assertFalse(temp_path.exists())
+
+                # A second download or status check sees no leftover file.
+                dl_again, _ = await _raw_camera_request("GET", f"recording-files/{recording_id}")
+                self.assertEqual(dl_again, 404)
+                status_code, status_body = await camera_request(action="recording")
+                self.assertEqual(status_code, 200)
+                self.assertEqual(status_body["state"], "idle")
+        finally:
+            stream.stop()
+
+    async def test_discard_and_auto_stop_on_stop_stream(self):
+        stream, queue = self._make_stream()
+        try:
+            with (
+                patch.object(mvs, "connection_status", return_value=self.live_status),
+                patch.object(mvs, "current_stream", return_value=stream),
+                patch.object(mvs, "set_streaming", return_value=CameraConnectionStatus(
+                    connected=True, device_id=self.session["device_id"],
+                    connection_id=self.session["connection_id"], streaming=False,
+                )),
+                patch.object(socket_server, "emit", new_callable=AsyncMock),
+            ):
+                self.assertEqual((await camera_request(self.session, "start-recording"))[0], 200)
+                queue.append(Frame(2, 1700000000040, 16, 16, "mono8", b"\x05" * 256, fps=30.0))
+                self.frame_event.set()
+                await asyncio.sleep(0.05)
+
+                # Stopping acquisition automatically finalizes the recording first.
+                code, _ = await camera_request({"device_id": self.session["device_id"]}, "stop-stream")
+                self.assertEqual(code, 200)
+                _, rec = await camera_request(action="recording")
+                self.assertEqual(rec["state"], "ready")
+                temp_path = Path(self.temp_dir.name) / f"{rec['recording_id']}.mp4"
+                self.assertTrue(temp_path.is_file())
+
+                # Discarding deletes the temporary file immediately.
+                del_status, del_body = await _raw_camera_request("DELETE", f"recording-files/{rec['recording_id']}")
+                self.assertEqual(del_status, 200)
+                self.assertTrue(json.loads(del_body)["discarded"])
+                self.assertFalse(temp_path.exists())
+        finally:
+            stream.stop()
+
+    def test_recorder_handles_zero_frames_low_disk_and_format_change(self):
+        base = Path(self.temp_dir.name)
+
+        def low_disk(_path):
+            return SimpleNamespace(free=1024)
+
+        rec_low = VideoRecorder(
+            device_id="cam", connection_id="b" * 32, path=base / "low.mp4", filename="low.mp4",
+            width=16, height=16, pixel_format="mono8", fps=30.0,
+            writer_factory=_FakeMp4Writer, disk_usage_fn=low_disk,
+        )
+        with self.assertRaises(OSError):
+            rec_low.start()
+
+        # Zero frames deletes the empty file and reports an error.
+        rec_empty = VideoRecorder(
+            device_id="cam", connection_id="b" * 32, path=base / "empty.mp4", filename="empty.mp4",
+            width=16, height=16, pixel_format="mono8", fps=30.0, writer_factory=_FakeMp4Writer,
+        )
+        rec_empty.start()
+        empty_result = rec_empty.stop()
+        self.assertIsNotNone(empty_result.error)
+        self.assertIsNone(empty_result.size_bytes)
+        self.assertFalse((base / "empty.mp4").exists())
+
+        # Format change mid-recording stops cleanly with an error.
+        rec_fmt = VideoRecorder(
+            device_id="cam", connection_id="b" * 32, path=base / "fmt.mp4", filename="fmt.mp4",
+            width=16, height=16, pixel_format="mono8", fps=30.0, writer_factory=_FakeMp4Writer,
+        )
+        rec_fmt.start()
+        self.assertTrue(rec_fmt.enqueue(Frame(1, 1000, 16, 16, "mono8", b"\x01" * 256), captured_at=1.0))
+        self.assertFalse(rec_fmt.enqueue(Frame(2, 1040, 32, 16, "mono8", b"\x01" * 512), captured_at=1.04))
+        fmt_result = rec_fmt.stop()
+        self.assertIn("changed", fmt_result.error or "")
+
+    def test_ffmpeg_mp4_real_encode_when_available(self):
+        try:
+            find_ffmpeg()
+        except RuntimeError:
+            self.skipTest("FFmpeg is not installed on this machine")
+        output = Path(self.temp_dir.name) / "real.mp4"
+        recorder = VideoRecorder(
+            device_id="cam", connection_id="c" * 32, path=output, filename="real.mp4",
+            width=32, height=32, pixel_format="mono8", fps=30.0,
+        )
+        recorder.start()
+        for i in range(4):
+            recorder.enqueue(
+                Frame(i, 1000 + i * 34, 32, 32, "mono8", bytes([i * 40]) * (32 * 32)),
+                captured_at=10.0 + i * 0.034,
+            )
+        result = recorder.stop()
+        self.assertIsNone(result.error)
+        self.assertGreaterEqual(result.encoded_frames, 4)
+        self.assertTrue(output.is_file())
+        header = output.read_bytes()[:16]
+        self.assertIn(b"ftyp", header)

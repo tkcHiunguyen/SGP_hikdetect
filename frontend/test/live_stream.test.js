@@ -2,10 +2,13 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import vue from '@vitejs/plugin-vue'
 import { createPinia, disposePinia, setActivePinia } from 'pinia'
+import { EventEmitter } from 'node:events'
 import { createServer } from 'vite'
 import { effectScope, h, nextTick, reactive, ref, shallowRef } from 'vue'
 import { renderToString } from 'vue/server-renderer'
+import { listenForCameraEvents } from '../src/services/camera/cameraSocket.js'
 import { openCameraStream } from '../src/services/camera/cameraStreamSocket.js'
+import { useCameraStore } from '../src/stores/cameraStore.js'
 import { ROI_MIN_SIZE_PX, useStreamStore } from '../src/stores/streamStore.js'
 import { useCameraPreview } from '../src/features/stream/live_stream/useCameraPreview.js'
 import { useViewportZoom } from '../src/features/stream/live_stream/useViewportZoom.js'
@@ -267,6 +270,83 @@ test('ROI store clamps drafts, exits edit when preview stops and persists per ca
   store.setRoiEditing(true)
   store.fullFrameRoi()
   assert.deepEqual(store.roiDraft, { x: 0, y: 0, width: 800, height: 600 })
+})
+
+test('camera store synchronizes MP4 recording, locks UserSet save and discards temp files', async t => {
+  const pinia = setActivePinia(createPinia())
+  const socket = new EventEmitter()
+  const cameras = useCameraStore()
+  const stopListening = listenForCameraEvents(
+    socket, cameras.applyDevices, cameras.applyConnectionStatus,
+    cameras.clearConnectionStatus, cameras.applyAutoExposureStatus, cameras.applyRecordingStatus,
+  )
+  const calls = []
+  const responses = [
+    {
+      ok: true, status: 200,
+      json: async () => ({
+        device_id: 'GigE:mac:02:AB:CD:EF:00:01', connection_id: 'a'.repeat(32),
+        state: 'recording', recording: true, recording_id: 'b'.repeat(32),
+        filename: 'hik-record.mp4', size_bytes: null, encoded_frames: 0, dropped_frames: 0,
+        duration_seconds: 0, error: null,
+      }),
+    },
+    {
+      ok: true, status: 200,
+      json: async () => ({
+        device_id: 'GigE:mac:02:AB:CD:EF:00:01', connection_id: 'a'.repeat(32),
+        state: 'ready', recording: false, recording_id: 'b'.repeat(32),
+        filename: 'hik-record.mp4', size_bytes: 204800, encoded_frames: 30, dropped_frames: 1,
+        duration_seconds: 1, error: null,
+      }),
+    },
+    {
+      ok: true, status: 200,
+      json: async () => ({ discarded: true, recording_id: 'b'.repeat(32) }),
+    },
+  ]
+  t.mock.method(globalThis, 'fetch', async (url, options = {}) => {
+    calls.push([options.method ?? 'GET', url])
+    return responses.shift()
+  })
+  t.after(() => {
+    stopListening()
+    disposePinia(pinia)
+  })
+
+  cameras.applyConnectionStatus({
+    connected: true, device_id: 'GigE:mac:02:AB:CD:EF:00:01', connection_id: 'a'.repeat(32), streaming: true,
+  })
+  cameras.imageQuality = { exposureUs: { value: 200, min: 50, max: 10000, step: null, writable: true } }
+  assert.equal(cameras.canToggleRecording, true)
+  assert.equal(cameras.canSaveUserSet, true)
+
+  await cameras.requestRecordingToggle()
+  assert.equal(cameras.isRecording, true)
+  assert.equal(cameras.canSaveUserSet, false)
+
+  await cameras.requestRecordingToggle()
+  assert.equal(cameras.isRecording, false)
+  assert.equal(cameras.recordingNotice?.recordingId, 'b'.repeat(32))
+  assert.equal(cameras.recordingNotice?.sizeBytes, 204800)
+
+  await cameras.requestDiscardRecording('b'.repeat(32))
+  assert.equal(cameras.recordingNotice, null)
+
+  // Socket.IO recording events from another tab update notice and clear on idle.
+  socket.emit('camera-recording', {
+    device_id: 'GigE:mac:02:AB:CD:EF:00:01', connection_id: 'a'.repeat(32),
+    state: 'error', recording: false, recording_id: null, filename: null, size_bytes: null,
+    encoded_frames: 0, dropped_frames: 0, duration_seconds: 0, error: 'Disk space low; recording stopped.',
+  })
+  assert.equal(cameras.recordingNotice?.error, 'Disk space low; recording stopped.')
+  socket.emit('camera-recording', { state: 'idle', recording: false })
+  assert.equal(cameras.recordingNotice, null)
+  assert.deepEqual(calls, [
+    ['POST', '/api/camera/start-recording'],
+    ['POST', '/api/camera/stop-recording'],
+    ['DELETE', `/api/camera/recording-files/${'b'.repeat(32)}`],
+  ])
 })
 
 test('live header renders zero gain, bandwidth precision and missing readings', async t => {

@@ -5,9 +5,11 @@ import AppButton from '@/components/ui/AppButton.vue'
 import AppIcon from '@/components/ui/AppIcon.vue'
 import AppModal from '@/components/ui/AppModal.vue'
 import AppPanel from '@/components/ui/AppPanel.vue'
+import { useToast } from '@/components/ui/useToast.js'
 import { useCameraStore } from '@/stores/cameraStore.js'
 
 const cameras = useCameraStore()
+const toast = useToast()
 const target = ref(null)
 const warning = ref('')
 
@@ -35,7 +37,8 @@ async function handleConfirmReboot() {
   const result = await cameras.requestDeviceReboot(deviceId, connectionId)
   if (cameras.connectionId && cameras.connectionId !== connectionId) return
   if (result === null) warning.value = 'Reboot not confirmed. Check the camera connection.'
-  if (result?.cleanupFailed) warning.value = 'Reboot accepted. Camera cleanup failed. Use Link to reconnect without rebooting again.'
+  else if (result?.cleanupFailed) warning.value = 'Reboot accepted. Camera cleanup failed. Use Link to reconnect without rebooting again.'
+  else if (result) toast.info({ title: 'Reboot command sent', message: 'Reconnect manually after the camera restarts.' })
 }
 </script>
 
@@ -48,7 +51,7 @@ async function handleConfirmReboot() {
       hover-color="var(--hk-green-light)"
       hover-text-color="var(--hk-black)"
       aria-haspopup="dialog"
-      :disabled="!cameras.connectionId || cameras.connectionBusy"
+      :disabled="!cameras.connectionId || cameras.connectionBusy || cameras.isRecording"
       :loading="Boolean(cameras.rebootingDeviceId)"
       loading-label="Rebooting camera…"
       @click="handleReboot"

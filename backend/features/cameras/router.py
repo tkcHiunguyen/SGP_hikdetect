@@ -1,9 +1,11 @@
 from fastapi import APIRouter
 
 from .controller import (
-    connect_camera_device, disconnect_camera_device, get_camera_auto_exposure, get_camera_connection_status,
-    get_camera_image_quality, reboot_camera_device, save_camera_user_set, scan_camera_devices,
-    set_camera_auto_exposure, start_camera_stream, stop_camera_stream, stream_camera_frames, update_camera_image_quality,
+    connect_camera_device, discard_camera_recording, disconnect_camera_device, download_camera_recording,
+    get_camera_auto_exposure, get_camera_connection_status, get_camera_image_quality, get_camera_recording,
+    reboot_camera_device, save_camera_user_set, scan_camera_devices, set_camera_auto_exposure,
+    start_camera_recording, start_camera_stream, stop_camera_recording, stop_camera_stream,
+    stream_camera_frames, update_camera_image_quality,
 )
 from .schemas import CameraConnectionStatus, ConnectDeviceResponse
 
@@ -111,6 +113,40 @@ camera_router.post(
         503: {"description": "MVS stream stop failed"},
     },
 )(stop_camera_stream)
+camera_router.get(
+    "/recording",
+    operation_id="get_camera_recording",
+    summary="Read current MP4 recording state",
+)(get_camera_recording)
+camera_router.post(
+    "/start-recording",
+    operation_id="start_camera_recording",
+    summary="Start backend MP4 recording for the active stream",
+    responses={
+        409: {"description": "Camera is not streaming, session changed or recording is already active"},
+        503: {"description": "FFmpeg or temporary recording storage failed"},
+    },
+)(start_camera_recording)
+camera_router.post(
+    "/stop-recording",
+    operation_id="stop_camera_recording",
+    summary="Stop MP4 recording and prepare a one-time download",
+    responses={
+        409: {"description": "The confirmed camera connection is no longer active"},
+        503: {"description": "Recording finalization failed or produced no frames"},
+    },
+)(stop_camera_recording)
+camera_router.get(
+    "/recording-files/{recording_id}",
+    operation_id="download_camera_recording",
+    summary="Download a temporary MP4 recording and delete it immediately",
+    responses={404: {"description": "Temporary recording file is unavailable or already deleted"}},
+)(download_camera_recording)
+camera_router.delete(
+    "/recording-files/{recording_id}",
+    operation_id="discard_camera_recording",
+    summary="Discard a temporary MP4 recording immediately",
+)(discard_camera_recording)
 
 camera_stream_router = APIRouter(prefix="/ws/camera")
 camera_stream_router.websocket("/stream", name="camera_stream")(stream_camera_frames)

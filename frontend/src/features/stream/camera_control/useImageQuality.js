@@ -1,4 +1,5 @@
 import { computed, onScopeDispose, ref, watch } from 'vue'
+import { useToast } from '../../../components/ui/useToast.js'
 import { isImageQualityValue } from '../../../services/camera/cameraApi.js'
 import { useGainDisplay } from '../shared/useGainDisplay.js'
 
@@ -32,11 +33,11 @@ function normalizeValue(field, value) {
 }
 
 export function useImageQuality(cameras) {
+  const toast = useToast()
   const drafts = cameras.imageQualityDrafts
   const timers = {}
   const warning = ref('')
   const saveTarget = ref(null)
-  const saved = ref(false)
 
   // Recheck permissions on entry, connection changes and Start/Stop acquisition.
   const session = [() => cameras.connectionId, () => cameras.connectedDeviceId, () => cameras.streaming]
@@ -145,7 +146,6 @@ export function useImageQuality(cameras) {
   // Cancel, Escape and Close never send a camera command.
   function handleDismiss() {
     saveTarget.value = null
-    saved.value = false
     warning.value = ''
   }
 
@@ -168,11 +168,11 @@ export function useImageQuality(cameras) {
     if (!result.startup_set) issues.push('Startup selection could not be confirmed.')
     if (target.streaming && !result.streaming) issues.push('Stream did not restart. Use Start acquisition to resume.')
     if (issues.length) warning.value = 'UserSet1 saved. ' + issues.join(' ')
-    else saved.value = true
+    else toast.success({ title: 'UserSet1 saved', message: 'Selected as startup configuration.' })
   }
 
   return {
     fields, canSetValue, handleValue, handleStep, handlePreset, handleCommit, warning,
-    canApply, saveTarget, saved, handleApply, handleDismiss, handleConfirmApply,
+    canApply, saveTarget, handleApply, handleDismiss, handleConfirmApply,
   }
 }

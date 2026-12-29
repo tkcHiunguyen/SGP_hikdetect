@@ -1,5 +1,5 @@
 <script setup>
-import { computed, ref, watch } from 'vue'
+import { computed, onActivated, onDeactivated, ref, watch } from 'vue'
 import AppColorInput from '@/components/ui/AppColorInput.vue'
 import AppModal from '@/components/ui/AppModal.vue'
 import AppPanel from '@/components/ui/AppPanel.vue'
@@ -18,8 +18,12 @@ const STATUS_TITLES = {
 }
 
 const cameras = useCameraStore()
+const pageActive = ref(true)
 const warning = ref('')
 const targetDraft = ref(null)
+
+onActivated(() => { pageActive.value = true })
+onDeactivated(() => { pageActive.value = false })
 const status = computed(() => cameras.appAutoExposure)
 const targetGray = computed(() => targetDraft.value ?? status.value?.targetGray ?? null)
 const disabled = computed(() => !status.value || !cameras.canToggleStream || cameras.imageQualityLoading)
@@ -39,18 +43,24 @@ function handleDismissWarning() {
   warning.value = ''
 }
 
-// Poll Mean Gray for the active acquisition, even when the preview is hidden.
-watch([() => cameras.connectionId, () => cameras.streaming], ([connectionId, streaming], _, onCleanup) => {
+// Reset local dialog and draft only when the camera session or acquisition changes.
+watch([() => cameras.connectionId, () => cameras.streaming], () => {
   warning.value = ''
   targetDraft.value = null
-  if (!connectionId || !streaming) return
+})
+
+// Poll Mean Gray while Stream is active, even when the preview is hidden.
+watch([() => cameras.connectionId, () => cameras.streaming, pageActive], ([connectionId, streaming, active], previous = [], onCleanup) => {
+  if (!connectionId || !streaming || !active) return
   const read = new AbortController()
   let timer
   async function refreshStatus() {
     await cameras.requestAutoExposureStatus(read.signal)
     if (!read.signal.aborted) timer = setTimeout(refreshStatus, STATUS_INTERVAL_MS)
   }
-  timer = setTimeout(refreshStatus, STATUS_INTERVAL_MS)
+  const returned = previous[2] === false && connectionId === previous[0] && streaming === previous[1]
+  if (returned) void refreshStatus()
+  else timer = setTimeout(refreshStatus, STATUS_INTERVAL_MS)
   onCleanup(() => {
     clearTimeout(timer)
     read.abort()

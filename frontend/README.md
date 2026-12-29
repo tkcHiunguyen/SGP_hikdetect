@@ -64,7 +64,7 @@ Trong khi chờ xác nhận, FE khóa thông số đang gửi. Start, Stop và A
 
 **Apply** mở hộp xác nhận ghi đè [UserSet1](../backend/features/cameras/README.md#apply-và-userset1) bằng cấu hình hiện tại của camera và dùng bộ này khi bật nguồn. **Save** gửi một `POST /api/camera/user-set-save` kèm ba giá trị gốc lúc mở hộp thoại. Nếu có xung đột (409), FE đọc lại thông số và yêu cầu kiểm tra trước khi bấm Apply lần nữa. Cancel, Esc, đóng hộp thoại hoặc đổi phiên hay trạng thái thu ảnh trước khi xác nhận đều hủy thao tác.
 
-Nếu đang stream, backend tạm dừng rồi bật lại thu ảnh trong cùng kết nối. FE chỉ mở lại kênh xem. Hộp kết quả báo riêng khi đã lưu nhưng chưa xác nhận được cấu hình khởi động hoặc stream chưa bật lại. FE không tự gửi lại lệnh lưu.
+Nếu đang stream, backend tạm dừng rồi bật lại thu ảnh trong cùng kết nối. FE chỉ mở lại kênh xem. Khi lưu và chọn cấu hình khởi động thành công, FE báo bằng Toast. Hộp cảnh báo chỉ mở khi chưa xác nhận được cấu hình khởi động hoặc stream chưa bật lại. FE không tự gửi lại lệnh lưu.
 
 ## Control → Auto Exposure
 
@@ -76,7 +76,7 @@ Vòng điều chỉnh vẫn chạy khi ẩn ảnh. **Stop acquisition** tạm d�
 
 Kết nối camera rồi bấm **Start acquisition**. `requestStreamToggle()` trong Pinia gửi ID của camera đang kết nối. Trạng thái `streaming` được đồng bộ qua `camera-connection`, kể cả khi tải lại trang.
 
-Khi bắt đầu thu ảnh với khung xem đang hiện hoặc vào trang Stream lúc camera đang thu ảnh, popup **Loading camera stream** dùng cùng kiểu với popup kết nối camera. Ảnh và thông số xuất hiện cùng lúc sau ít nhất 1 giây, dùng frame mới nhất đã nhận. Nếu sau 5 giây vẫn chưa có ảnh, popup đóng để người dùng có thể bấm Stop. Kênh xem vẫn chờ ảnh. Việc tự mở lại WebSocket trong cùng lượt xem không bật lại popup.
+Khi bắt đầu thu ảnh với khung xem đang hiện hoặc tải mới trang Stream lúc camera đang thu ảnh, popup **Loading camera stream** dùng cùng kiểu với popup kết nối camera. Ảnh và thông số xuất hiện cùng lúc sau ít nhất 1 giây, dùng frame mới nhất đã nhận. Nếu sau 5 giây vẫn chưa có ảnh, popup đóng để người dùng có thể bấm Stop. Kênh xem vẫn chờ ảnh. Việc chuyển qua lại giữa các trang trong ứng dụng (`KeepAlive`) hoặc tự mở lại WebSocket trong cùng lượt xem không bật lại popup và giữ nguyên trạng thái zoom, xoay, lưới, crosshair và thanh công cụ của trang Stream.
 
 `useCameraPreview.js` mở [WebSocket nhận ảnh](../backend/features/cameras/README.md#live-stream) khi viewport đang hiện và camera đang thu ảnh. `useFrameRenderer.js` vẽ pixel vào canvas của `AppViewport` bằng WebGL2 hoặc Canvas 2D khi không có WebGL2. Sau khi vẽ, FE chờ `requestAnimationFrame` để gửi `next`. Mỗi viewport chỉ chờ một ảnh tại một thời điểm. Pinia không lưu pixel.
 
@@ -87,6 +87,8 @@ Nếu riêng kênh xem ảnh bị ngắt, FE thử mở lại tối đa 5 lần 
 **Hide image** hoặc rời trang Stream sẽ đóng kênh xem ảnh. Backend vẫn thu và thay thế frame mới nhất. **Show image** mở lại kênh và hiển thị ảnh ngay khi nhận được. Cả **Hide image** và **Show image** đều không mở popup.
 
 **Save frame** tải ảnh đang hiển thị dưới dạng PNG, giữ nguyên kích thước và hướng camera. Zoom, kéo ảnh, xoay và lưới nền chỉ áp dụng cho giao diện. Tên file gồm thời điểm backend nhận ảnh (mili giây Unix) và số frame nếu có. Trình duyệt dùng cài đặt tải xuống hiện tại. Cửa sổ desktop mở hộp thoại chọn nơi lưu.
+
+**Start recording / Stop recording** chạy job quay MP4 (H.264 qua FFmpeg) trên backend độc lập với khung xem, giữ nguyên kích thước và hướng gốc ngay cả khi ẩn ảnh hoặc đổi trang. Trong lúc quay, góc trên-trái Live View hiện nhãn `REC` kèm bộ đếm thời gian đồng bộ theo `started_at_unix_ms` của backend. Khi dừng quay, hộp thoại hiện thông tin clip cùng nút **Download MP4** và **Discard**. File tạm trên server bị xóa ngay sau khi tải xuống hoặc hủy để tránh chiếm dung lượng đĩa. Trong lúc quay, **Apply** và **Reboot Camera** bị khóa; **Stop acquisition** hoặc ngắt kết nối sẽ tự dừng và chốt video trước.
 
 **Show sharpness** đo độ nét trên toàn bộ ảnh gốc bằng phương sai Laplacian như ứng dụng Qt. Mỗi 150 ms, Web Worker nhận frame mới nhất nếu đã xử lý xong mẫu trước. **Current Score** là điểm của mẫu vừa đo. **Current Max** là điểm cao nhất trong các mẫu kể từ khi bật. Tắt Sharpness, ẩn ảnh hoặc mất phiên xem sẽ dừng đo và xóa cả hai điểm. Chức năng này không thay đổi thông số Sharpness của camera.
 
@@ -114,6 +116,7 @@ Trong file Vue, dùng `@` cho thư mục `src`, ví dụ `import AppButton from 
 - Dùng `<AppIcon :src="refreshIcon" hover-motion="spin" />` trong `AppButton`. Hiệu ứng chạy một lần khi rê chuột hoặc dùng phím Tab. Mặc định là `pop`. Các kiểu khác gồm `pulse`, `slide`, `blink`, `focus`, `grid`, `trace`, `sharpen`, `reset`, `rotate-left`, `rotate-right`, `fit`, `zoom-in` và `zoom-out`.
 - `play`, `stop`, `shutter`, `adjust` và `tick` tách phần giữa và viền theo khoảng trống của từng ảnh. Device List truyền `empty-icon-motion="shutter"` cho `AppPanel` và `icon-motion="tick"` cho `AppDialog` để chạy khi xuất hiện. `link-motion="join"` hoặc `"break"` cần SVG import với `?no-inline` và ba ID `upper`, `lower`, `center`.
 - `AppSpinner` nhận `label` và `large` cho vòng xoay lớn. Cả `AppIcon` và `AppSpinner` kế thừa màu chữ của phần tử cha khi bỏ qua prop `color`.
+- `AppToast` được gắn một lần trong `DesktopLayout.vue`, nhận thông báo qua `useToast()` với 4 mức `info`, `success`, `warning`, `error`, tự đóng sau 4 giây và tạm dừng khi rê chuột.
 
 Màu lấy từ `tokens.css`. Khi cần đổi màu cho một nút cụ thể, truyền biến CSS đã khai báo, chẳng hạn `color="var(--hk-blue)"`.
 

@@ -10,7 +10,7 @@ import { useImageQuality } from '../useImageQuality.js'
 const cameras = useCameraStore()
 const {
   fields, canSetValue, handleValue, handleStep, handlePreset, handleCommit, warning,
-  canApply, saveTarget, saved, handleApply, handleDismiss, handleConfirmApply,
+  canApply, saveTarget, handleApply, handleDismiss, handleConfirmApply,
 } = useImageQuality(cameras)
 </script>
 
@@ -75,7 +75,7 @@ const {
     </div>
   </AppPanel>
   <AppModal
-    :open="!!saveTarget || saved || !!warning"
+    :open="!!saveTarget || !!warning"
     :title="saveTarget ? 'Overwrite UserSet1?' : 'Image Quality'"
     :width="400"
     :show-ok="!saveTarget"
@@ -87,7 +87,6 @@ const {
       to <strong>UserSet1</strong> and load them at every power-on?
       <span v-if="saveTarget.streaming">The stream will pause and restart automatically.</span>
     </p>
-    <p v-else-if="saved" role="status">UserSet1 saved and selected for startup.</p>
     <p v-else role="alert">{{ warning }}</p>
     <template v-if="saveTarget" #actions>
       <AppButton compact variant="outline" autofocus @click="handleDismiss">Cancel</AppButton>
