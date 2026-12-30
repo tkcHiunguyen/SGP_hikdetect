@@ -115,7 +115,7 @@ function handleOpenConfig() {
           </div>
         </div>
 
-        <div class="grid grid-cols-[1.15fr_1fr_1.25fr] gap-2">
+        <div class="grid grid-cols-3 gap-2">
           <AppButton compact variant="outline" color="var(--hk-hairline)" @click="handleOpenReference">
             <AppIcon :src="crosshairIcon" size="sm" hover-motion="focus" />
             Spot reference
