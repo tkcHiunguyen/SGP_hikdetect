@@ -10,6 +10,7 @@ import { listenForCameraEvents } from '../src/services/camera/cameraSocket.js'
 import { openCameraStream } from '../src/services/camera/cameraStreamSocket.js'
 import { useCameraStore } from '../src/stores/cameraStore.js'
 import { ROI_MIN_SIZE_PX, useStreamStore } from '../src/stores/streamStore.js'
+import { useRoi } from '../src/composables/useRoi.js'
 import { useCameraPreview } from '../src/features/stream/live_stream/useCameraPreview.js'
 import { useViewportZoom } from '../src/composables/useViewportZoom.js'
 
@@ -270,6 +271,40 @@ test('ROI store clamps drafts, exits edit when preview stops and persists per ca
   store.setRoiEditing(true)
   store.fullFrameRoi()
   assert.deepEqual(store.roiDraft, { x: 0, y: 0, width: 800, height: 600 })
+})
+
+test('shared ROI composable hydrates the active camera when Detect mounts first', async t => {
+  const storage = new Map([
+    ['hik-roi:cam-detect', JSON.stringify({ rect: [120, 80, 640, 480], enabled: true })],
+  ])
+  const previousStorage = globalThis.localStorage
+  globalThis.localStorage = {
+    getItem: key => storage.get(key) ?? null,
+    setItem: (key, value) => storage.set(key, String(value)),
+  }
+  const pinia = setActivePinia(createPinia())
+  const scope = effectScope()
+  t.after(() => {
+    scope.stop()
+    disposePinia(pinia)
+    globalThis.localStorage = previousStorage
+  })
+
+  const cameras = useCameraStore()
+  const stream = useStreamStore()
+  cameras.applyConnectionStatus({
+    connected: true,
+    device_id: 'cam-detect',
+    connection_id: 'c'.repeat(32),
+    streaming: true,
+  })
+  const roi = scope.run(() => useRoi({ syncSession: true }))
+  await nextTick()
+
+  assert.equal(stream.roiCameraKey, 'cam-detect')
+  assert.equal(roi.enabled.value, true)
+  stream.setRoiFrameSize({ width: 1600, height: 1200 })
+  assert.deepEqual(roi.rect.value, { x: 120, y: 80, width: 640, height: 480 })
 })
 
 test('camera store synchronizes MP4 recording, locks UserSet save and discards temp files', async t => {

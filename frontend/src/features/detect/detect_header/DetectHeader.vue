@@ -1,5 +1,7 @@
 <script setup>
 import { computed } from 'vue'
+import crosshairIcon from '@/assets/icons/phosphor/crosshair.svg'
+import playIcon from '@/assets/icons/phosphor/play.svg'
 import slidersIcon from '@/assets/icons/phosphor/sliders-horizontal.svg'
 import AppButton from '@/components/ui/AppButton.vue'
 import AppIcon from '@/components/ui/AppIcon.vue'
@@ -46,12 +48,22 @@ function handleOpenConfig() {
 
       <div class="grid min-w-0 gap-1.5">
         <div class="flex min-w-0 items-center gap-3">
-          <div class="min-w-0 flex-1">
-            <h1 class="m-0 text-xs leading-tight font-bold tracking-wide uppercase text-[color:var(--hk-text)]">
-              Inspection Image
-            </h1>
+          <h1 class="m-0 shrink-0 text-xs leading-tight font-bold tracking-wide uppercase text-[color:var(--hk-text)]">
+            Inspection Image
+          </h1>
+          <AppStatusBadge label="Status" />
+          <div
+            class="flex min-w-0 items-center justify-center gap-3 divide-x divide-[var(--hk-hairline)]
+                   text-xs font-bold text-[color:var(--hk-accent-ink)] tabular-nums select-none"
+          >
+            <AppTooltip v-slot="{ descriptionId }" class="min-w-0 truncate" text="Frames received from the camera per second">
+              <span class="truncate px-1" :aria-describedby="descriptionId">{{ inputFpsText }}</span>
+            </AppTooltip>
+            <AppTooltip v-slot="{ descriptionId }" class="min-w-0 truncate" text="Completed Live Detect frames per second">
+              <span class="truncate px-1" :aria-describedby="descriptionId">{{ processFpsText }}</span>
+            </AppTooltip>
           </div>
-          <div class="flex shrink-0 items-center gap-1.5" role="group" aria-label="Viewport controls">
+          <div class="ml-auto flex shrink-0 items-center gap-1.5" role="group" aria-label="Viewport controls">
             <AppTooltip v-slot="{ descriptionId }" :text="detect.showGrid ? 'Hide grid' : 'Show grid'">
               <AppButton
                 compact
@@ -103,34 +115,19 @@ function handleOpenConfig() {
           </div>
         </div>
 
-        <div
-          class="grid grid-cols-[minmax(0,1.25fr)_minmax(0,1fr)_minmax(0,1.1fr)] items-center
-                 divide-x divide-[var(--hk-hairline)] border-y border-[var(--hk-hairline)] py-1"
-        >
-          <div class="flex min-w-0 items-center pr-2">
-            <AppStatusBadge label="Status" />
-          </div>
-          <div class="flex min-w-0 items-center justify-center px-2 text-xs font-bold text-[color:var(--hk-accent-ink)] tabular-nums select-none">
-            <AppTooltip text="Frames received from the camera per second">
-              <span class="truncate">{{ inputFpsText }}</span>
-            </AppTooltip>
-          </div>
-          <div class="flex min-w-0 items-center justify-center pl-2 text-xs font-bold text-[color:var(--hk-accent-ink)] tabular-nums select-none">
-            <AppTooltip text="Completed Live Detect frames per second">
-              <span class="truncate">{{ processFpsText }}</span>
-            </AppTooltip>
-          </div>
-        </div>
-
         <div class="grid grid-cols-[1.15fr_1fr_1.25fr] gap-2">
           <AppButton compact variant="outline" color="var(--hk-hairline)" @click="handleOpenReference">
+            <AppIcon :src="crosshairIcon" size="sm" hover-motion="focus" />
             Spot reference
           </AppButton>
           <AppButton compact variant="outline" color="var(--hk-hairline)" @click="handleOpenConfig">
             <AppIcon :src="slidersIcon" size="sm" hover-motion="adjust" />
             Config
           </AppButton>
-          <AppButton compact>Start Detect</AppButton>
+          <AppButton compact>
+            <AppIcon :src="playIcon" size="sm" hover-motion="play" />
+            Start Detect
+          </AppButton>
         </div>
       </div>
     </div>

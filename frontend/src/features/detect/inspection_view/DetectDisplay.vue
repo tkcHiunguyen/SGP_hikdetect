@@ -17,7 +17,8 @@ const emit = defineEmits(['frame', 'resize', 'zoom', 'pan'])
 const router = useRouter()
 const cameras = useCameraStore()
 const detect = useDetectStore()
-const roi = useRoi()
+// Detect can be the first page opened after reload, so hydrate the ROI session here.
+const roi = useRoi({ syncSession: true })
 const viewport = useTemplateRef('viewport')
 const pageInactive = ref(false)
 const frameInfo = shallowRef(null)
@@ -38,7 +39,7 @@ onDeactivated(() => { pageInactive.value = true })
 onActivated(() => { pageInactive.value = false })
 
 // Load the per-camera ROI profile and frame size when the first frame arrives, like Live View.
-const { setFrameSize, setPreviewActive } = useRoi()
+const { setFrameSize, setPreviewActive } = roi
 watch(() => [deviceId.value, deviceId.value ? hasFrame.value : false], ([id, active]) => {
   if (!id) return
   setPreviewActive(active)
