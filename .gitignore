@@ -35,6 +35,7 @@ secrets/
 *.p12
 .idea/
 .vscode/
+.claude/
 .DS_Store
 Thumbs.db
 Desktop.ini

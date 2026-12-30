@@ -6,8 +6,4 @@ class DetectionConflictError(RuntimeError):
 
 
 class DetectionParameterError(ValueError):
-    """Raised when detection settings, ROI, or background reference are invalid."""
-
-
-class DetectionNotFoundError(LookupError):
-    """Raised when a requested detection result or artifact is unavailable."""
+    """Raised when detection ROI or frame format is invalid."""

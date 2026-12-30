@@ -8,7 +8,7 @@ defineProps({
 
 <template>
   <span
-    class="status-badge inline-flex shrink-0 items-center gap-1.5 rounded-[var(--hk-radius)] text-xs font-bold"
+    class="status-badge inline-flex shrink-0 cursor-default items-center gap-1.5 rounded-[var(--hk-radius)] text-xs font-bold select-none"
     :class="{ 'border border-solid px-2 py-1': !dotOnly }"
     :data-tone="tone"
   >

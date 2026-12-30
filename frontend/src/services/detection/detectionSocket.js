@@ -1,20 +1,12 @@
-import { readDetectionConfiguration, readDetectionStatus } from './detectionApi.js'
+import { readDetectionStatus } from './detectionApi.js'
 
-// Subscribe to backend detection state and configuration events.
+// Subscribe to backend detection state and error events.
 export function listenForDetectionEvents(socket, handlers) {
   function receiveState(raw) {
     try {
       handlers.onState?.(readDetectionStatus(raw))
     } catch {
       console.log('[Socket.IO] detection-state received invalid data')
-    }
-  }
-
-  function receiveConfiguration(raw) {
-    try {
-      handlers.onConfiguration?.(readDetectionConfiguration(raw))
-    } catch {
-      console.log('[Socket.IO] detection-configuration received invalid data')
     }
   }
 
@@ -28,13 +20,11 @@ export function listenForDetectionEvents(socket, handlers) {
   }
 
   socket.on('detection-state', receiveState)
-  socket.on('detection-configuration', receiveConfiguration)
   socket.on('detection-error', receiveError)
   socket.on('disconnect', handleDisconnect)
 
   return () => {
     socket.off('detection-state', receiveState)
-    socket.off('detection-configuration', receiveConfiguration)
     socket.off('detection-error', receiveError)
     socket.off('disconnect', handleDisconnect)
   }

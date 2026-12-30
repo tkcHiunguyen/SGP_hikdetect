@@ -1,43 +1,30 @@
-"""Unit and integration tests for backend detection core, worker, REST API and WebSocket."""
+"""Unit and integration tests for backend detection core, worker and REST API."""
 
 from __future__ import annotations
 
 import asyncio
 import json
-from pathlib import Path
-import tempfile
 import threading
 import time
 import unittest
 from unittest.mock import AsyncMock, patch
 
-import cv2
 import numpy as np
 
 from backend.features.cameras.schemas import CameraConnectionStatus
 from backend.features.cameras.service import CameraService
 from backend.features.cameras.stream_runtime import Frame, StreamRuntime
 from backend.features.detection import controller as detection_controller
-from backend.features.detection.artifacts import ArtifactCache
-from backend.features.detection.core.runtime import CapturedFrame, InspectionRuntime
-from backend.features.detection.core.settings import capture_background_sample, read_background_reference
-from backend.features.detection.errors import DetectionConflictError, DetectionParameterError
+from backend.features.detection.core.detection_engine import DetectEngine
+from backend.features.detection.errors import DetectionConflictError
 from backend.features.detection.events import DetectionEventPublisher
 from backend.features.detection.schemas import RoiRect
 from backend.features.detection.service import DetectionService
 from main import app
 
 
-def make_paper_image(
-    width: int = 320,
-    height: int = 240,
-    level: int = 190,
-    spots: list[tuple[int, int, int]] | None = None,
-) -> np.ndarray:
-    image = np.full((height, width), level, dtype=np.uint8)
-    for cx, cy, radius in spots or ():
-        cv2.circle(image, (cx, cy), radius, max(0, level - 85), -1)
-    return image
+def make_paper_image(width: int = 320, height: int = 240, level: int = 190) -> np.ndarray:
+    return np.full((height, width), level, dtype=np.uint8)
 
 
 def make_frame(image: np.ndarray, frame_index: int = 1) -> Frame:
@@ -106,14 +93,8 @@ class FakeCameraService(CameraService):
 
 
 class DetectionCoreTests(unittest.TestCase):
-    def test_placeholder_pipeline_steps_and_settings_validation(self) -> None:
+    def test_placeholder_pipeline_calls_paper_break_then_spot_detection(self) -> None:
         clean = make_paper_image()
-        roi = (40, 30, 240, 180)
-        raw_bg, parsed = capture_background_sample(clean, roi, camera_id="cam-1", frame_index=1)
-        self.assertEqual(parsed["schema"], 1)
-        self.assertAlmostEqual(parsed["level"], 190.0, delta=1.0)
-        self.assertIsNotNone(read_background_reference(raw_bg))
-
         call_order: list[str] = []
 
         def fake_paper(img: np.ndarray) -> np.ndarray:
@@ -124,42 +105,15 @@ class DetectionCoreTests(unittest.TestCase):
             call_order.append("spot_detection")
             return img
 
-        with tempfile.TemporaryDirectory() as tmp:
-            settings_file = Path(tmp) / "settings.json"
-            runtime = InspectionRuntime(settings_path=settings_file)
-
-            with (
-                patch("backend.features.detection.core.detection_engine.run_paper_break", side_effect=fake_paper),
-                patch("backend.features.detection.core.detection_engine.run_spot_detection", side_effect=fake_spot),
-            ):
-                # 1. Placeholder pipeline runs paper_break then spot_detection without requiring background.
-                frame = CapturedFrame(clean, "cam-1", 100, 1, "live", 1700000000000, inspection_roi=roi)
-                res = runtime.process(frame, live=True)
-                self.assertEqual(call_order, ["paper_break", "spot_detection"])
-                self.assertEqual(res.metrics["paper_state"], "PAPER_PRESENT")
-                self.assertEqual(res.metrics["inspection_state"], "INSPECTED")
-                self.assertEqual(res.metrics["paper_method"], "placeholder")
-                self.assertEqual(res.metrics["spot_method"], "placeholder")
-                self.assertTrue(res.metrics["inspection_valid"])
-                self.assertEqual(res.defects, ())
-                self.assertIs(dict(res.spot_stages)["paper_break"], clean)
-                self.assertIs(dict(res.spot_stages)["spot_mask"], clean)
-
-                # 2. Duplicate (context, frame_index) returns cached result without re-running steps.
-                res_dup = runtime.process(frame, live=True)
-                self.assertIs(res_dup, res)
-                self.assertEqual(call_order, ["paper_break", "spot_detection"])
-
-            # 3. Configure persists atomically and increments config version.
-            cfg = runtime.configure({"background_reference": raw_bg, "use_background_reference": True}, persist=True)
-            self.assertEqual(cfg.version, 2)
-            self.assertTrue(settings_file.is_file())
-
-            # 4. Invalid settings are rejected.
-            with self.assertRaises(ValueError):
-                runtime.configure({"spot_close_kernel_size": 4})
-            with self.assertRaises(ValueError):
-                runtime.configure({"spot_low_threshold_multiplier": 12.0, "spot_high_threshold_multiplier": 5.0})
+        engine = DetectEngine()
+        with (
+            patch("backend.features.detection.core.detection_engine.run_paper_break", side_effect=fake_paper),
+            patch("backend.features.detection.core.detection_engine.run_spot_detection", side_effect=fake_spot),
+        ):
+            res = engine.process(clean, roi=(40, 30, 240, 180))
+            self.assertEqual(call_order, ["paper_break", "spot_detection"])
+            self.assertIs(res.image, clean)
+            self.assertGreaterEqual(res.elapsed_ms, 0.0)
 
     def test_stream_runtime_supports_multiple_concurrent_sinks(self) -> None:
         received_a: list[int] = []
@@ -207,103 +161,215 @@ class DetectionServiceAndApiTests(unittest.IsolatedAsyncioTestCase):
             time.sleep(0.005)
         return stream
 
-    async def test_end_to_end_background_single_and_guards(self) -> None:
+    async def test_live_detection_start_guards_and_state_publish(self) -> None:
         clean = make_paper_image()
-        spotted = make_paper_image(spots=[(160, 120, 7)])
-        stream = self._make_runtime_with_images([clean, clean, spotted, spotted, spotted])
+        stream = self._make_runtime_with_images([clean])
         fake_cam = FakeCameraService()
         fake_cam.fake_stream = stream
         fake_sio = FakeSocketServer()
         publisher = DetectionEventPublisher(fake_sio)
 
-        with tempfile.TemporaryDirectory() as tmp:
-            service = DetectionService(
-                fake_cam,
-                publisher,
-                settings_path=Path(tmp) / "det.json",
-                artifacts=ArtifactCache(max_entries=4),
-            )
-            service.startup()
-            try:
-                with patch.object(detection_controller, "detection_service", service):
-                    # Stale connection_id returns 409.
-                    status, _, _ = await asgi_request(
-                        "POST",
-                        "/api/detection/inspect",
-                        {"device_id": "cam-1", "connection_id": STALE_CONN_ID},
-                    )
-                    self.assertEqual(status, 409)
+        service = DetectionService(fake_cam, publisher)
+        service.startup()
+        try:
+            with patch.object(detection_controller, "detection_service", service):
+                # Initial status is idle.
+                status, _, raw = await asgi_request("GET", "/api/detection/status")
+                self.assertEqual(status, 200)
+                self.assertFalse(json.loads(raw)["running"])
 
-                    # Explicit out-of-bounds ROI returns 422 (no silent fallback).
-                    status, _, _ = await asgi_request(
-                        "POST",
-                        "/api/detection/inspect",
-                        {
-                            "device_id": "cam-1",
-                            "connection_id": CONN_ID,
-                            "roi": {"x": 300, "y": 200, "width": 100, "height": 100},
-                        },
-                    )
-                    self.assertEqual(status, 422)
+                # Stale connection returns 409; out-of-bounds ROI returns 422.
+                status, _, _ = await asgi_request(
+                    "POST",
+                    "/api/detection/start",
+                    {"device_id": "cam-1", "connection_id": STALE_CONN_ID},
+                )
+                self.assertEqual(status, 409)
 
-                    # Capture background reference on full frame.
-                    status, _, raw = await asgi_request(
-                        "POST",
-                        "/api/detection/background-sample",
-                        {"device_id": "cam-1", "connection_id": CONN_ID},
-                    )
-                    self.assertEqual(status, 200)
-                    bg_body = json.loads(raw)
-                    self.assertTrue(bg_body["settings"]["use_background_reference"])
-                    self.assertIsNotNone(bg_body["background_sample"])
+                status, _, _ = await asgi_request(
+                    "POST",
+                    "/api/detection/start",
+                    {
+                        "device_id": "cam-1",
+                        "connection_id": CONN_ID,
+                        "roi": {"x": 300, "y": 200, "width": 100, "height": 100},
+                    },
+                )
+                self.assertEqual(status, 422)
 
-                    # Wait briefly until spotted frame is active, then single inspect.
-                    await asyncio.sleep(0.06)
-                    status, _, raw = await asgi_request(
-                        "POST",
-                        "/api/detection/inspect",
-                        {"device_id": "cam-1", "connection_id": CONN_ID},
+                # Valid start attaches sink, starts detection-worker thread, emits running state and returns 200.
+                status, _, raw = await asgi_request(
+                    "POST",
+                    "/api/detection/start",
+                    {
+                        "device_id": "cam-1",
+                        "connection_id": CONN_ID,
+                        "roi": {"x": 20, "y": 10, "width": 200, "height": 150},
+                    },
+                )
+                self.assertEqual(status, 200)
+                started = json.loads(raw)
+                self.assertTrue(started["running"])
+                self.assertEqual(started["state"], "running")
+                self.assertEqual(started["roi"], {"x": 20, "y": 10, "width": 200, "height": 150})
+                self.assertTrue(
+                    any(
+                        ev == "detection-state" and data["state"] == "running" and data["running"] is True
+                        for ev, data, _ in fake_sio.events
                     )
-                    self.assertEqual(status, 200)
-                    single = json.loads(raw)
-                    self.assertEqual(single["mode"], "single")
-                    self.assertEqual(single["paper_state"], "PAPER_PRESENT")
-                    self.assertEqual(single["inspection_state"], "INSPECTED")
-                    self.assertEqual(single["metrics"]["paper_method"], "placeholder")
-                    self.assertEqual(single["metrics"]["spot_method"], "placeholder")
-                    self.assertTrue(single["inspection_valid"])
-                    self.assertEqual(single["defects"], [])
-                    self.assertIn("result", single["stage_urls"])
-                    self.assertIn("paper_break", single["stage_urls"])
-                    self.assertIn("spot_mask", single["stage_urls"])
+                )
 
-                    # Fetch PNG artifacts and verify 404 on unknown ID.
-                    for stage_key in ("result", "paper_break", "spot_mask"):
-                        status, headers, png_bytes = await asgi_request("GET", single["stage_urls"][stage_key])
-                        self.assertEqual(status, 200)
-                        self.assertEqual(headers[b"content-type"], b"image/png")
-                        self.assertTrue(png_bytes.startswith(b"\x89PNG"))
-                    status_404, _, _ = await asgi_request(
-                        "GET", "/api/detection/results/" + "0" * 32 + "/artifacts/result"
+                # Starting again while already running returns 409.
+                status_dup, _, _ = await asgi_request(
+                    "POST",
+                    "/api/detection/start",
+                    {"device_id": "cam-1", "connection_id": CONN_ID},
+                )
+                self.assertEqual(status_dup, 409)
+
+                # Stop with wrong connection_id returns 409.
+                status_bad_stop, _, _ = await asgi_request(
+                    "POST",
+                    "/api/detection/stop",
+                    {"device_id": "cam-1", "connection_id": STALE_CONN_ID},
+                )
+                self.assertEqual(status_bad_stop, 409)
+
+                # Valid stop returns idle and publishes detection-state(running=False).
+                fake_sio.events.clear()
+                status_stop, _, raw_stop = await asgi_request(
+                    "POST",
+                    "/api/detection/stop",
+                    {"device_id": "cam-1", "connection_id": CONN_ID},
+                )
+                self.assertEqual(status_stop, 200)
+                stopped = json.loads(raw_stop)
+                self.assertFalse(stopped["running"])
+                self.assertEqual(stopped["state"], "idle")
+                self.assertTrue(
+                    any(
+                        ev == "detection-state" and data["state"] == "idle" and data["running"] is False
+                        for ev, data, _ in fake_sio.events
                     )
-                    self.assertEqual(status_404, 404)
+                )
 
-                    # Status stays idle without a live worker.
-                    status, _, raw = await asgi_request("GET", "/api/detection/status")
-                    self.assertEqual(status, 200)
-                    self.assertFalse(json.loads(raw)["running"])
-            finally:
-                service.shutdown()
-                stream.stop()
-    async def test_invalid_parameter_and_conflict_exceptions(self) -> None:
+                # Stopping again while already idle is idempotent (200 idle).
+                status_idle_stop, _, raw_idle = await asgi_request(
+                    "POST",
+                    "/api/detection/stop",
+                    {"device_id": "cam-1", "connection_id": CONN_ID},
+                )
+                self.assertEqual(status_idle_stop, 200)
+                self.assertFalse(json.loads(raw_idle)["running"])
+
+                # Starting again immediately after stop attaches a fresh unique sink and processes frames.
+                status_restart, _, _ = await asgi_request(
+                    "POST",
+                    "/api/detection/start",
+                    {"device_id": "cam-1", "connection_id": CONN_ID},
+                )
+                self.assertEqual(status_restart, 200)
+                await asyncio.sleep(0.08)
+                status_after, _, raw_after = await asgi_request("GET", "/api/detection/status")
+                self.assertEqual(status_after, 200)
+                self.assertGreaterEqual(json.loads(raw_after)["processed_frames"], 1)
+        finally:
+            service.shutdown()
+            stream.stop()
+
+    async def test_start_live_with_null_roi_uses_full_frame_and_requires_stream(self) -> None:
         fake_cam = FakeCameraService()
         fake_cam.fake_status = CameraConnectionStatus(connected=False, streaming=False, device_id=None)
-        service = DetectionService(fake_cam, DetectionEventPublisher(FakeSocketServer()), settings_path=None)
+        service = DetectionService(fake_cam, DetectionEventPublisher(FakeSocketServer()))
         with self.assertRaises(DetectionConflictError):
-            await service.inspect_single("cam-1", CONN_ID)
-        with self.assertRaises(DetectionParameterError):
-            await service.update_configuration({"paper_accept_ratio": 2.5}, persist=False)
+            await service.start_live("cam-1", CONN_ID)
         self.assertEqual(RoiRect(x=10, y=20, width=100, height=80).as_tuple(), (10, 20, 100, 80))
+
+        clean = make_paper_image()
+        stream = self._make_runtime_with_images([clean])
+        fake_cam.fake_status = CameraConnectionStatus(
+            connected=True,
+            streaming=True,
+            device_id="cam-1",
+            connection_id=CONN_ID,
+        )
+        fake_cam.fake_stream = stream
+        try:
+            started = await service.start_live("cam-1", CONN_ID, roi=None)
+            self.assertEqual(started.roi, RoiRect(x=0, y=0, width=320, height=240))
+        finally:
+            service.shutdown()
+            stream.stop()
+
+    async def test_live_worker_processes_frames_reports_fps_and_auto_stops_on_stream_end(self) -> None:
+        clean = make_paper_image()
+        stream = self._make_runtime_with_images([clean])
+        fake_cam = FakeCameraService()
+        fake_cam.fake_stream = stream
+        fake_sio = FakeSocketServer()
+        publisher = DetectionEventPublisher(fake_sio)
+        service = DetectionService(fake_cam, publisher)
+        service.startup()
+        try:
+            with patch.object(detection_controller, "detection_service", service):
+                def slow_spot(img: np.ndarray) -> np.ndarray:
+                    time.sleep(0.035)
+                    return img
+
+                with patch(
+                    "backend.features.detection.core.detection_engine.run_spot_detection",
+                    side_effect=slow_spot,
+                ):
+                    status, _, _ = await asgi_request(
+                        "POST",
+                        "/api/detection/start",
+                        {"device_id": "cam-1", "connection_id": CONN_ID},
+                    )
+                    self.assertEqual(status, 200)
+
+                    # Wait past one periodic publish cycle (~250ms) and verify FPS, skip counter and Socket.IO updates.
+                    await asyncio.sleep(0.32)
+                    status, _, raw = await asgi_request("GET", "/api/detection/status")
+                    self.assertEqual(status, 200)
+                    running = json.loads(raw)
+                    self.assertTrue(running["running"])
+                    self.assertGreaterEqual(running["processed_frames"], 2)
+                    self.assertGreater(running["skipped_frames"], 0)
+                    self.assertGreater(running["input_fps"], 0.0)
+                    self.assertGreater(running["processing_fps"], 0.0)
+                    self.assertGreater(running["last_elapsed_ms"], 0.0)
+                    self.assertGreaterEqual(running["frame_index"], 1)
+                    self.assertTrue(
+                        any(
+                            ev == "detection-state"
+                            and data["running"] is True
+                            and data["processing_fps"] > 0.0
+                            for ev, data, _ in fake_sio.events
+                        )
+                    )
+
+                # Stopping the camera stream automatically stops the worker and emits idle state.
+                fake_sio.events.clear()
+                stream.stop()
+                deadline = time.monotonic() + 2.0
+                while time.monotonic() < deadline:
+                    if any(
+                        ev == "detection-state" and data["running"] is False
+                        for ev, data, _ in fake_sio.events
+                    ):
+                        break
+                    await asyncio.sleep(0.02)
+                status, _, raw = await asgi_request("GET", "/api/detection/status")
+                self.assertEqual(status, 200)
+                idle = json.loads(raw)
+                self.assertFalse(idle["running"])
+                self.assertEqual(idle["state"], "idle")
+                self.assertTrue(
+                    any(ev == "detection-state" and data["running"] is False for ev, data, _ in fake_sio.events)
+                )
+        finally:
+            service.shutdown()
+            stream.stop()
 
 
 if __name__ == "__main__":

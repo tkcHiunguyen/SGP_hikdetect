@@ -1,15 +1,42 @@
-"""Frame conversion and inspection response builders shared by detection use cases."""
+"""Frame conversion, ROI validation and live detection worker."""
 
 from __future__ import annotations
+
+from collections import deque
+from collections.abc import Callable
+import logging
+import threading
+import time
 
 import cv2
 import numpy as np
 
-from ..cameras.stream_runtime import Frame
-from .core.detection_engine import ProcessingResult
-from .core.runtime import Configuration
+from ..cameras.stream_runtime import Frame, StreamRuntime
+from .core.detection_engine import DetectEngine
 from .errors import DetectionParameterError
-from .schemas import InspectionResultResponse, RoiRect, SpotDefect
+from .schemas import DetectionStatusResponse, RoiRect
+
+logger = logging.getLogger("uvicorn.hik")
+
+DETECTION_SINK_NAME = "detection"
+STATE_PUBLISH_INTERVAL_SECONDS = 0.25
+WAIT_POLL_INTERVAL_SECONDS = 0.05
+FPS_WINDOW_SECONDS = 1.0
+
+
+def _sliding_fps(
+    timestamps: deque[float],
+    now: float,
+    started_at: float,
+    window_s: float = FPS_WINDOW_SECONDS,
+) -> float:
+    cutoff = now - window_s
+    while timestamps and timestamps[0] < cutoff:
+        timestamps.popleft()
+    if not timestamps:
+        return 0.0
+    elapsed = min(window_s, max(now - started_at, 0.05))
+    return round(len(timestamps) / elapsed, 1)
 
 
 def frame_to_image(frame: Frame) -> np.ndarray:
@@ -29,6 +56,7 @@ def frame_to_image(frame: Frame) -> np.ndarray:
         return array
     raise DetectionParameterError(f"Unsupported pixel format for detection: {frame.pixel_format}")
 
+
 def resolve_roi(width: int, height: int, roi: RoiRect | None) -> tuple[int, int, int, int]:
     """Return validated ROI tuple. Explicit invalid ROI is rejected rather than falling back."""
     if roi is None:
@@ -42,55 +70,151 @@ def resolve_roi(width: int, height: int, roi: RoiRect | None) -> tuple[int, int,
         )
     return (left, top, roi_w, roi_h)
 
-def build_result_response(
-    *,
-    result_id: str,
-    run_id: str,
-    mode: str,
-    device_id: str,
-    connection_id: str,
-    stream_epoch: int,
-    frame: Frame,
-    roi_tuple: tuple[int, int, int, int],
-    config: Configuration,
-    processed: ProcessingResult,
-    stage_keys: list[str],
-) -> InspectionResultResponse:
-    defects = [
-        SpotDefect(
-            id=index,
-            bbox=tuple(int(v) for v in item["bbox"]),
-            centroid=(round(float(item["centroid"][0]), 2), round(float(item["centroid"][1]), 2)),
-            area_px=round(float(item["area_px"]), 2),
-            score=round(float(item["score"]), 3),
-            confidence=round(float(item["confidence"]), 3),
-            track_id=int(item.get("track_id", 0)),
+
+class LiveDetectionWorker:
+    """Single-frame mailbox worker processing newest frames from StreamRuntime."""
+
+    def __init__(
+        self,
+        *,
+        engine: DetectEngine,
+        stream: StreamRuntime,
+        device_id: str,
+        connection_id: str,
+        run_id: str,
+        roi_tuple: tuple[int, int, int, int],
+        on_state: Callable[[DetectionStatusResponse], None] | None = None,
+        on_exit: Callable[[LiveDetectionWorker, str | None], None] | None = None,
+        publish_interval_s: float = STATE_PUBLISH_INTERVAL_SECONDS,
+    ) -> None:
+        self._engine = engine
+        self._stream = stream
+        self.device_id = device_id
+        self.connection_id = connection_id
+        self.run_id = run_id
+        self._sink_name = f"{DETECTION_SINK_NAME}:{run_id}"
+        self._roi_tuple = roi_tuple
+        self._roi_rect = RoiRect(
+            x=roi_tuple[0],
+            y=roi_tuple[1],
+            width=roi_tuple[2],
+            height=roi_tuple[3],
         )
-        for index, item in enumerate(processed.defects, start=1)
-    ]
-    stage_urls = {
-        key: f"/api/detection/results/{result_id}/artifacts/{key}"
-        for key in stage_keys
-    }
-    return InspectionResultResponse(
-        result_id=result_id,
-        run_id=run_id,
-        mode="live" if mode == "live" else "single",
-        device_id=device_id,
-        connection_id=connection_id,
-        stream_epoch=stream_epoch,
-        frame_index=frame.frame_index,
-        captured_at_unix_ms=frame.captured_at_unix_ms,
-        width=frame.width,
-        height=frame.height,
-        pixel_format=frame.pixel_format,
-        roi=RoiRect(x=roi_tuple[0], y=roi_tuple[1], width=roi_tuple[2], height=roi_tuple[3]),
-        config_version=config.version,
-        inspection_state=str(processed.metrics.get("inspection_state", "UNKNOWN")),
-        paper_state=str(processed.metrics.get("paper_state", "UNKNOWN")),
-        inspection_valid=bool(processed.metrics.get("inspection_valid", False)),
-        defects=defects,
-        metrics=processed.metrics,
-        elapsed_ms=round(float(processed.elapsed_ms), 2),
-        stage_urls=stage_urls,
-    )
+        self._on_state = on_state
+        self._on_exit = on_exit
+        self._publish_interval_s = max(0.02, float(publish_interval_s))
+        self._condition = threading.Condition()
+        self._stop_event = threading.Event()
+        self._exited = threading.Event()
+        self._pending: Frame | None = None
+        self._input_times: deque[float] = deque()
+        self._process_times: deque[float] = deque()
+        self._processed_frames = 0
+        self._skipped_frames = 0
+        self._last_elapsed_ms = 0.0
+        self._last_frame_index: int | None = None
+        self._started_at = time.monotonic()
+        self._thread = threading.Thread(target=self._run, name="detection-worker", daemon=True)
+
+    @property
+    def running(self) -> bool:
+        return not self._stop_event.is_set() and not self._exited.is_set() and self._stream.running
+
+    def start(self) -> None:
+        self._started_at = time.monotonic()
+        self._stream.add_frame_sink(self._sink_name, self.push_frame)
+        self._thread.start()
+
+    def push_frame(self, frame: Frame) -> None:
+        """Store the newest frame reference without blocking mvs-acquisition."""
+        if self._stop_event.is_set() or self._exited.is_set():
+            return
+        now = time.monotonic()
+        with self._condition:
+            if self._stop_event.is_set() or self._exited.is_set():
+                return
+            self._input_times.append(now)
+            if self._pending is not None:
+                self._skipped_frames += 1
+            self._pending = frame
+            self._condition.notify()
+
+    def snapshot(
+        self,
+        *,
+        running_override: bool | None = None,
+        error: str | None = None,
+    ) -> DetectionStatusResponse:
+        now = time.monotonic()
+        with self._condition:
+            is_running = self.running if running_override is None else running_override
+            input_fps = _sliding_fps(self._input_times, now, self._started_at) if is_running else 0.0
+            processing_fps = _sliding_fps(self._process_times, now, self._started_at) if is_running else 0.0
+            processed_frames = self._processed_frames
+            skipped_frames = self._skipped_frames
+            last_elapsed_ms = self._last_elapsed_ms if is_running else 0.0
+            frame_index = self._last_frame_index if is_running else None
+        state = "error" if error else ("running" if is_running else "idle")
+        return DetectionStatusResponse(
+            state=state,
+            running=is_running,
+            device_id=self.device_id,
+            connection_id=self.connection_id,
+            stream_epoch=self._stream.epoch,
+            run_id=self.run_id,
+            roi=self._roi_rect,
+            input_fps=input_fps,
+            processing_fps=processing_fps,
+            processed_frames=processed_frames,
+            skipped_frames=skipped_frames,
+            last_elapsed_ms=last_elapsed_ms,
+            frame_index=frame_index,
+            error=error,
+        )
+
+    def _run(self) -> None:
+        error_message: str | None = None
+        last_publish = time.monotonic()
+        try:
+            while not self._stop_event.is_set():
+                with self._condition:
+                    if self._pending is None and self._stream.running and not self._stop_event.is_set():
+                        self._condition.wait(timeout=min(WAIT_POLL_INTERVAL_SECONDS, self._publish_interval_s))
+                    frame = self._pending
+                    self._pending = None
+                if self._stop_event.is_set() or not self._stream.running:
+                    break
+                if frame is not None:
+                    image = frame_to_image(frame)
+                    result = self._engine.process(image, roi=self._roi_tuple)
+                    finished_at = time.monotonic()
+                    with self._condition:
+                        self._processed_frames += 1
+                        self._last_elapsed_ms = round(float(result.elapsed_ms), 2)
+                        self._last_frame_index = frame.frame_index
+                        self._process_times.append(finished_at)
+                now = time.monotonic()
+                if now - last_publish >= self._publish_interval_s:
+                    last_publish = now
+                    if self._on_state is not None and not self._stop_event.is_set() and self._stream.running:
+                        self._on_state(self.snapshot())
+        except Exception as exc:
+            error_message = str(exc) or "Live detection failed."
+            logger.warning("Live detection worker failed (%s).", error_message)
+        finally:
+            self._stream.remove_frame_sink(self._sink_name)
+            with self._condition:
+                self._pending = None
+                self._exited.set()
+                self._condition.notify_all()
+            if self._on_exit is not None:
+                self._on_exit(self, error_message)
+
+    def stop(self) -> None:
+        self._stop_event.set()
+        self._stream.remove_frame_sink(self._sink_name)
+        with self._condition:
+            self._pending = None
+            self._condition.notify_all()
+        if self._thread.is_alive() and threading.current_thread() is not self._thread:
+            self._thread.join(timeout=5.0)

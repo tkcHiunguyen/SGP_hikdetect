@@ -168,7 +168,15 @@ function handleOpenStream() {
         class="relative grid justify-items-center gap-2.5 text-center select-none"
       >
         <p class="m-0 text-base font-bold text-[color:var(--hk-text-muted)]">No data</p>
-        <AppButton variant="outline" compact @click="handleOpenStream">Open Stream</AppButton>
+        <AppButton
+          variant="outline"
+          compact
+          hover-color="var(--hk-green-light)"
+          hover-text-color="var(--hk-black)"
+          @click="handleOpenStream"
+        >
+          Open Stream
+        </AppButton>
       </div>
     </AppViewport>
   </AppPanel>

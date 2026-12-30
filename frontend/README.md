@@ -98,7 +98,7 @@ Nút **Show histogram** chỉ bật khi Live View đang hiển thị ảnh. Bi�
 
 ## Detect
 
-Trang **Detect** đang ở giai đoạn dựng khung giao diện: header với các nút zoom (Grid/Fit/1:1), viewport hiển thị ảnh camera (kênh WebSocket dùng chung với trang Stream) cùng khung ROI và mask đen vùng ngoài ROI, hai panel trống chờ gắn nội dung. Chưa gắn chức năng detection cho các nút header.
+Trang **Detect** gồm header điều khiển (`Status`, 4 chỉ số live `Input FPS`, `Process FPS`, thời gian xử lý `ms` và số `Frame`, các nút icon `Grid` / `Fit` / `1:1` cùng nút `Start Detect` / `Stop Detect`), viewport hiển thị ảnh camera kèm khung ROI và mask đen vùng ngoài ROI, cùng hai panel trống chờ gắn nội dung (`Latest Spot`, `Spot Events`). Nút `Start Detect` chỉ bật khi camera đang stream, gửi `POST /api/detection/start` kèm ROI đang bật hoặc `null`, và nhận cập nhật trạng thái/chỉ số qua Socket.IO `detection-state`; các nút `Spot reference` và `Config` chưa nối chức năng.
 
 ## Gọi component UI
 

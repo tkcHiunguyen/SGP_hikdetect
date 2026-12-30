@@ -1,8 +1,9 @@
 import { computed, ref } from 'vue'
 import { defineStore } from 'pinia'
 import {
-  getDetectionConfiguration,
   getDetectionStatus,
+  startDetection,
+  stopDetection,
 } from '../services/detection/detectionApi.js'
 
 const IDLE_STATUS = Object.freeze({
@@ -13,14 +14,12 @@ const IDLE_STATUS = Object.freeze({
   streamEpoch: null,
   runId: null,
   roi: null,
-  configVersion: 1,
-  hasBackgroundReference: false,
   inputFps: 0,
   processingFps: 0,
   processedFrames: 0,
   skippedFrames: 0,
-  totalSpots: 0,
-  lastResultId: null,
+  lastElapsedMs: 0,
+  frameIndex: null,
   error: null,
 })
 
@@ -29,9 +28,7 @@ function errorDetail(error, fallback) {
 }
 
 export const useDetectStore = defineStore('detect', () => {
-  // Layout & UI selection state (selectedStepId kept null on fresh store for scaffold compatibility).
   const selectedStepId = ref(null)
-  const selectedStage = ref('result')
   const showGrid = ref(false)
 
   // Session-guarded detection runtime state (never stores raw frame pixels).
@@ -39,31 +36,26 @@ export const useDetectStore = defineStore('detect', () => {
   const activeConnectionId = ref(null)
   const sessionRevision = ref(0)
   const status = ref({ ...IDLE_STATUS })
-  const configuration = ref(null)
+  const loaded = ref(false)
   const actionPending = ref(null)
   const lastError = ref(null)
 
   const isRunning = computed(() => status.value.running === true)
   const isBusy = computed(() => actionPending.value !== null)
-  const hasBackgroundReference = computed(() =>
-    Boolean(configuration.value?.settings?.use_background_reference && configuration.value?.backgroundSample)
-    || status.value.hasBackgroundReference,
-  )
-  const configVersion = computed(() => configuration.value?.version ?? status.value.configVersion ?? 1)
 
-  // Reset live results when the active camera session changes.
+  // Reset live state when the active camera session changes.
   function syncCameraSession(deviceId, connectionId) {
     if (activeCameraId.value === deviceId && activeConnectionId.value === connectionId) return
     activeCameraId.value = deviceId ?? null
     activeConnectionId.value = connectionId ?? null
     sessionRevision.value += 1
     lastError.value = null
-    if (!deviceId || (status.value.deviceId && status.value.deviceId !== deviceId)) {
-      status.value = {
-        ...IDLE_STATUS,
-        configVersion: configVersion.value,
-        hasBackgroundReference: hasBackgroundReference.value,
-      }
+    if (
+      !deviceId
+      || (status.value.deviceId && status.value.deviceId !== deviceId)
+      || (status.value.connectionId && status.value.connectionId !== connectionId)
+    ) {
+      status.value = { ...IDLE_STATUS }
     }
   }
 
@@ -80,30 +72,20 @@ export const useDetectStore = defineStore('detect', () => {
     else if (nextStatus.running) lastError.value = null
   }
 
-  function applyConfiguration(nextConfig) {
-    configuration.value = nextConfig
-  }
-
   function applyError(message) {
     lastError.value = message
   }
 
   function clearRuntimeOnDisconnect() {
-    status.value = {
-      ...IDLE_STATUS,
-      configVersion: configVersion.value,
-      hasBackgroundReference: hasBackgroundReference.value,
-    }
+    status.value = { ...IDLE_STATUS }
+    lastError.value = null
   }
 
   async function requestLoadInitial() {
     try {
-      const [nextStatus, nextConfig] = await Promise.all([
-        getDetectionStatus(),
-        getDetectionConfiguration(),
-      ])
-      applyConfiguration(nextConfig)
+      const nextStatus = await getDetectionStatus()
       applyStatus(nextStatus)
+      loaded.value = true
       return { ok: true }
     } catch (error) {
       const message = errorDetail(error, 'Could not load detection state.')
@@ -112,23 +94,56 @@ export const useDetectStore = defineStore('detect', () => {
     }
   }
 
+  async function requestStartLive({ deviceId, connectionId, roi = null }) {
+    if (actionPending.value) return { busy: true }
+    const rev = sessionRevision.value
+    actionPending.value = 'start'
+    lastError.value = null
+    try {
+      const nextStatus = await startDetection({ deviceId, connectionId, roi })
+      if (rev === sessionRevision.value) applyStatus(nextStatus)
+      return { ok: true, status: nextStatus }
+    } catch (error) {
+      const message = errorDetail(error, 'Could not start detection.')
+      if (rev === sessionRevision.value) lastError.value = message
+      return { error: message }
+    } finally {
+      if (actionPending.value === 'start') actionPending.value = null
+    }
+  }
+
+  async function requestStopLive({ deviceId = null, connectionId = null } = {}) {
+    if (actionPending.value) return { busy: true }
+    const rev = sessionRevision.value
+    actionPending.value = 'stop'
+    try {
+      const nextStatus = await stopDetection({ deviceId, connectionId })
+      if (rev === sessionRevision.value) applyStatus(nextStatus)
+      return { ok: true, status: nextStatus }
+    } catch (error) {
+      const message = errorDetail(error, 'Could not stop detection.')
+      if (rev === sessionRevision.value) lastError.value = message
+      return { error: message }
+    } finally {
+      if (actionPending.value === 'stop') actionPending.value = null
+    }
+  }
+
   return {
-    selectedStage,
     selectedStepId,
     showGrid,
     status,
-    configuration,
+    loaded,
     actionPending,
     lastError,
     isRunning,
     isBusy,
-    hasBackgroundReference,
-    configVersion,
     syncCameraSession,
     applyStatus,
-    applyConfiguration,
     applyError,
     clearRuntimeOnDisconnect,
     requestLoadInitial,
+    requestStartLive,
+    requestStopLive,
   }
 })

@@ -16,9 +16,9 @@ function handleFrame(frame) {
   frameInfo.value = frame
 }
 
-// Hydrate initial detection status and configuration when opening the Detect page.
+// Hydrate initial detection status when opening the Detect page.
 function ensureInitialDetectionState() {
-  if (!detect.configuration) void detect.requestLoadInitial()
+  if (!detect.loaded) void detect.requestLoadInitial()
 }
 
 onMounted(ensureInitialDetectionState)
