@@ -6,8 +6,8 @@ import { useCameraStore } from '@/stores/cameraStore.js'
 import StreamDisplayMetrics from './components/StreamDisplayMetrics.vue'
 import StreamDisplayToolbar from './components/StreamDisplayToolbar.vue'
 import StreamDisplayViewport from './components/StreamDisplayViewport.vue'
-import { useViewportZoom } from './useViewportZoom.js'
-import { useRoi } from '../shared/useRoi.js'
+import { useViewportZoom } from '@/composables/useViewportZoom.js'
+import { useRoi } from '@/composables/useRoi.js'
 
 const cameras = useCameraStore()
 const toast = useToast()

@@ -11,7 +11,7 @@ import { openCameraStream } from '../src/services/camera/cameraStreamSocket.js'
 import { useCameraStore } from '../src/stores/cameraStore.js'
 import { ROI_MIN_SIZE_PX, useStreamStore } from '../src/stores/streamStore.js'
 import { useCameraPreview } from '../src/features/stream/live_stream/useCameraPreview.js'
-import { useViewportZoom } from '../src/features/stream/live_stream/useViewportZoom.js'
+import { useViewportZoom } from '../src/composables/useViewportZoom.js'
 
 test('zoom keeps the anchor, constrains pan and preserves the view only within the same stream', async t => {
   const scope = effectScope()

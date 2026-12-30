@@ -99,7 +99,7 @@ class CameraService:
             return None
         stream = self._recording_stream
         if stream is not None:
-            stream.set_frame_sink(None)
+            stream.remove_frame_sink("recording")
         self._recorder = None
         self._recording_stream = None
         result = await asyncio.to_thread(recorder.stop, reason)
@@ -122,7 +122,7 @@ class CameraService:
             if self._recorder is not recorder:
                 return
             if self._recording_stream is not None:
-                self._recording_stream.set_frame_sink(None)
+                self._recording_stream.remove_frame_sink("recording")
             self._recorder = None
             self._recording_stream = None
             await self._publish_recording(self._result_to_status(result))
@@ -185,7 +185,7 @@ class CameraService:
 
             self._recorder = recorder
             self._recording_stream = stream
-            stream.set_frame_sink(recorder.enqueue)
+            stream.add_frame_sink("recording", recorder.enqueue)
             return await self._publish_recording(RecordingStatusResponse(
                 device_id=device_id,
                 connection_id=connection_id,
@@ -363,7 +363,7 @@ class CameraService:
     def shutdown(self) -> None:
         try:
             if self._recording_stream is not None:
-                self._recording_stream.set_frame_sink(None)
+                self._recording_stream.remove_frame_sink("recording")
                 self._recording_stream = None
             if self._recorder is not None:
                 try:

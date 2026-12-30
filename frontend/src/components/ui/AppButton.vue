@@ -22,7 +22,7 @@ const emit = defineEmits(['click'])
   <button
     type="button"
     class="app-button inline-flex min-h-[var(--hk-control-height)] items-center justify-center gap-2
-           rounded-[var(--hk-radius)] px-4 py-2 text-base leading-tight font-bold"
+           rounded-[var(--hk-radius)] px-4 py-2 text-base leading-tight font-bold select-none"
     :data-variant="variant"
     :data-size="iconOnly ? 'icon' : compact ? 'compact' : undefined"
     :style="{

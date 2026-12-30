@@ -5,7 +5,7 @@ import logging
 from collections import Counter
 from dataclasses import asdict
 
-from ...socket import socket_server
+from ...socket import register_connect_hook, socket_server
 from .schemas import AutoExposureStatusResponse, CameraConnectionStatus, CameraSummary, RecordingStatusResponse
 
 logger = logging.getLogger("uvicorn.hik")
@@ -93,8 +93,7 @@ camera_events = CameraEventPublisher()
 
 
 def register_camera_socket_handlers(camera_service, publisher: CameraEventPublisher = camera_events) -> None:
-    @socket_server.event
-    async def connect(sid, _environ, _auth=None):
+    async def on_connect(sid, _environ, _auth=None):
         devices = camera_service.current_devices()
         if devices is not None:
             await publisher.publish_devices(devices, sid)
@@ -103,3 +102,5 @@ def register_camera_socket_handlers(camera_service, publisher: CameraEventPublis
         if status.connected:
             await publisher.replay_auto_exposure(status.device_id, status.connection_id, sid)
         await publisher.replay_recording(sid)
+
+    register_connect_hook("cameras", on_connect)

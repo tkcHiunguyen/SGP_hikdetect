@@ -6,6 +6,7 @@ from fastapi import FastAPI
 
 from .features.cameras.service import camera_service
 from .features.cameras.tasks import auto_scan_devices, monitor_connection
+from .features.detection.service import detection_service
 from .router import FEATURE_ROUTERS, api
 from .socket import socket_server
 
@@ -15,6 +16,7 @@ logger = logging.getLogger("uvicorn.hik")
 @asynccontextmanager
 async def app_lifespan(_app: FastAPI):
     camera_service.startup()
+    detection_service.startup()
     for feature_router in FEATURE_ROUTERS:
         logger.info("Loaded router %s%s", api.prefix, feature_router.prefix)
     stop = asyncio.Event()
@@ -31,5 +33,6 @@ async def app_lifespan(_app: FastAPI):
             try:
                 await socket_server.shutdown()
             finally:
+                detection_service.shutdown()
                 camera_service.shutdown()
                 logger.info("HIK Detect API stopped.")

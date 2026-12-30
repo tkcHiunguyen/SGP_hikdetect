@@ -7,8 +7,10 @@ import AppModal from '@/components/ui/AppModal.vue'
 import AppPanel from '@/components/ui/AppPanel.vue'
 import { useToast } from '@/components/ui/useToast.js'
 import { useCameraStore } from '@/stores/cameraStore.js'
+import { useDetectStore } from '@/stores/detectStore.js'
 
 const cameras = useCameraStore()
+const detect = useDetectStore()
 const toast = useToast()
 const target = ref(null)
 const warning = ref('')
@@ -51,7 +53,7 @@ async function handleConfirmReboot() {
       hover-color="var(--hk-green-light)"
       hover-text-color="var(--hk-black)"
       aria-haspopup="dialog"
-      :disabled="!cameras.connectionId || cameras.connectionBusy || cameras.isRecording"
+      :disabled="!cameras.connectionId || cameras.connectionBusy || cameras.isRecording || detect.isRunning"
       :loading="Boolean(cameras.rebootingDeviceId)"
       loading-label="Rebooting camera…"
       @click="handleReboot"

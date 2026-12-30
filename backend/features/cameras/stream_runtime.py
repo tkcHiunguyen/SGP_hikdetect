@@ -31,7 +31,7 @@ class StreamRuntime:
         self.epoch = monotonic_ns() // 1000
         self._ready = Condition()
         self._sink_lock = Lock()
-        self._frame_sink: Callable[[Frame], None] | None = None
+        self._frame_sinks: dict[str, Callable[[Frame], None]] = {}
         self._stopped = Event()
         self._first_read_done = Event()
         self._error: Exception | None = None
@@ -47,9 +47,19 @@ class StreamRuntime:
         with self._ready:
             return self._latest if self.running else None
 
-    def set_frame_sink(self, sink: Callable[[Frame], None] | None) -> None:
+    def add_frame_sink(self, name: str, sink: Callable[[Frame], None]) -> None:
         with self._sink_lock:
-            self._frame_sink = sink
+            self._frame_sinks[name] = sink
+
+    def remove_frame_sink(self, name: str) -> None:
+        with self._sink_lock:
+            self._frame_sinks.pop(name, None)
+
+    def set_frame_sink(self, sink: Callable[[Frame], None] | None) -> None:
+        if sink is None:
+            self.remove_frame_sink("default")
+        else:
+            self.add_frame_sink("default", sink)
 
     def start(self) -> None:
         self._worker.start()
@@ -71,12 +81,12 @@ class StreamRuntime:
                         self._revision += 1
                         self._ready.notify_all()
                     with self._sink_lock:
-                        sink = self._frame_sink
-                    if sink is not None:
+                        sinks = tuple(self._frame_sinks.items())
+                    for sink_name, sink in sinks:
                         try:
                             sink(frame)
                         except Exception as exc:
-                            logger.warning("Frame sink failed (%s).", exc)
+                            logger.warning("Frame sink '%s' failed (%s).", sink_name, exc)
                 if not self._first_read_done.is_set():
                     self._first_read_done.set()
         except Exception as exc:
@@ -88,7 +98,7 @@ class StreamRuntime:
                 self._latest = None
                 self._ready.notify_all()
             with self._sink_lock:
-                self._frame_sink = None
+                self._frame_sinks.clear()
             self._first_read_done.set()
 
     def wait_next(self, after: int) -> tuple[int, Frame | None]:

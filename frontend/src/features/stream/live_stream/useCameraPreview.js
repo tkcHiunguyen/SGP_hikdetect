@@ -1,6 +1,6 @@
 import { computed, onScopeDispose, ref, shallowRef, watch } from 'vue'
 import { openCameraStream } from '../../../services/camera/cameraStreamSocket.js'
-import { useFrameRenderer } from './useFrameRenderer.js'
+import { useFrameRenderer } from '../../../composables/useFrameRenderer.js'
 
 const RETRY_DELAYS_MS = [250, 500, 1000, 2000, 5000]
 const RETRYABLE_CLOSE_CODES = new Set([1000, 1001, 1005, 1006, 1011, 1012, 1013])

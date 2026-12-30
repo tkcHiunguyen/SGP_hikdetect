@@ -4,10 +4,13 @@ import { RouterView } from 'vue-router'
 import { useToast } from '@/components/ui/useToast.js'
 import DesktopLayout from './layouts/DesktopLayout.vue'
 import { useCameraStore } from './stores/cameraStore.js'
+import { useDetectStore } from './stores/detectStore.js'
 import { listenForCameraEvents } from './services/camera/cameraSocket.js'
+import { listenForDetectionEvents } from './services/detection/detectionSocket.js'
 import { socket } from './services/socket.js'
 
 const cameras = useCameraStore()
+const detect = useDetectStore()
 const toast = useToast()
 let hasConnectedSocket = false
 let socketDropped = false
@@ -20,11 +23,20 @@ function handleSocketConnect() {
 function handleSocketDisconnect() {
   socketDropped = true
   cameras.clearConnectionStatus()
+  detect.clearRuntimeOnDisconnect()
   socketDropped = false
   if (hasConnectedSocket) {
     toast.error({ title: 'Backend disconnected', message: 'Connection to the server was lost.' })
   }
 }
+
+watch(
+  () => [cameras.connectedDeviceId, cameras.connectionId],
+  ([deviceId, connectionId]) => {
+    detect.syncCameraSession(deviceId, connectionId)
+  },
+  { immediate: true, flush: 'sync' },
+)
 
 // Surface unexpected camera link drops without duplicating explicit Disconnect or Reboot actions.
 watch(() => cameras.connectedDeviceSnapshot, snapshot => {
@@ -47,11 +59,21 @@ const stopListening = listenForCameraEvents(
   cameras.applyAutoExposureStatus,
   cameras.applyRecordingStatus,
 )
+const stopListeningDetection = listenForDetectionEvents(socket, {
+  onState: detect.applyStatus,
+  onConfiguration: detect.applyConfiguration,
+  onError: message => {
+    detect.applyError(message)
+    toast.error({ title: 'Detection error', message })
+  },
+  onDisconnect: detect.clearRuntimeOnDisconnect,
+})
 socket.on('connect', handleSocketConnect)
 socket.connect()
 onScopeDispose(() => {
   socket.off('connect', handleSocketConnect)
   stopListening()
+  stopListeningDetection()
   socket.disconnect()
 })
 </script>

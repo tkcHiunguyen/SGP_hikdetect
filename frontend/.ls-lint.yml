@@ -4,6 +4,8 @@ ls:
     .vue: PascalCase
   src/components/ui:
     .vue: regex:App[A-Z][a-zA-Z0-9]*
+  src/composables:
+    .js: regex:use[A-Z][a-zA-Z0-9]*
   src/layouts:
     .vue: regex:([A-Z][a-zA-Z0-9]*Layout|App[A-Z][a-zA-Z0-9]*)
   src/features/*/*:

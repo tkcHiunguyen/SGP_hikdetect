@@ -5,7 +5,7 @@ import AppPanel from '@/components/ui/AppPanel.vue'
 import AppSlider from '@/components/ui/AppSlider.vue'
 import AppToggle from '@/components/ui/AppToggle.vue'
 import { useToast } from '@/components/ui/useToast.js'
-import { useRoi } from '../../shared/useRoi.js'
+import { useRoi } from '@/composables/useRoi.js'
 
 const toast = useToast()
 

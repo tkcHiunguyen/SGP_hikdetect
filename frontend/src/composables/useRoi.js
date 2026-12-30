@@ -1,7 +1,7 @@
 import { computed, watch } from 'vue'
 import { storeToRefs } from 'pinia'
-import { useCameraStore } from '@/stores/cameraStore.js'
-import { ROI_MIN_SIZE_PX, useStreamStore } from '@/stores/streamStore.js'
+import { useCameraStore } from '../stores/cameraStore.js'
+import { ROI_MIN_SIZE_PX, useStreamStore } from '../stores/streamStore.js'
 
 // Share application-side ROI state between the Control panel and Live View.
 export function useRoi({ syncSession = false } = {}) {

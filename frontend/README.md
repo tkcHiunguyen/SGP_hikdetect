@@ -96,6 +96,10 @@ Nút **Show histogram** chỉ bật khi Live View đang hiển thị ảnh. Bi�
 
 **Stop acquisition** dừng thu ảnh và giữ camera kết nối. Popup **Stopping camera stream** hiện ngay khi bấm, kể cả khi đã ẩn ảnh. Popup chỉ đóng khi yêu cầu kết thúc và đã hiển thị ít nhất 1 giây.
 
+## Detect
+
+Trang **Detect** đang ở giai đoạn dựng khung giao diện: header với các nút zoom (Grid/Fit/1:1), viewport hiển thị ảnh camera (kênh WebSocket dùng chung với trang Stream) cùng khung ROI và mask đen vùng ngoài ROI, hai panel trống chờ gắn nội dung. Chưa gắn chức năng detection cho các nút header.
+
 ## Gọi component UI
 
 Trong file Vue, dùng `@` cho thư mục `src`, ví dụ `import AppButton from '@/components/ui/AppButton.vue'`. Dùng đường dẫn tương đối cho các file cùng tính năng và module JavaScript chạy trực tiếp bằng Node.

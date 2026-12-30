@@ -18,7 +18,13 @@ module.exports = {
       name: 'ui-does-not-import-app-code',
       severity: 'error',
       from: { path: '^src/components/ui' },
-      to: { path: '^src/(features|layouts|pages|services|stores)' },
+      to: { path: '^src/(composables|features|layouts|pages|services|stores)' },
+    },
+    {
+      name: 'composables-do-not-depend-on-pages-or-features',
+      severity: 'error',
+      from: { path: '^src/composables/' },
+      to: { path: '^src/(features|layouts|pages)/' },
     },
     {
       name: 'features-stay-on-their-own-page',
@@ -30,13 +36,13 @@ module.exports = {
       name: 'services-do-not-depend-on-ui-or-stores',
       severity: 'error',
       from: { path: '^src/services/' },
-      to: { path: '^src/(components|features|layouts|pages|stores)/' },
+      to: { path: '^src/(components|composables|features|layouts|pages|stores)/' },
     },
     {
       name: 'stores-do-not-depend-on-ui',
       severity: 'error',
       from: { path: '^src/stores/' },
-      to: { path: '^src/(components|features|layouts|pages)/' },
+      to: { path: '^src/(components|composables|features|layouts|pages)/' },
     },
   ],
   options: {

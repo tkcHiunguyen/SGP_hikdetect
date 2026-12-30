@@ -20,7 +20,7 @@ defineProps({
         :is="titleTag"
         v-if="title"
         :id="titleId"
-        class="app-panel-title m-0 flex items-center gap-2 text-[length:var(--hk-font-size-panel-title)] leading-tight font-bold uppercase"
+        class="app-panel-title m-0 flex select-none items-center gap-2 text-[length:var(--hk-font-size-panel-title)] leading-tight font-bold uppercase"
         :class="wrapHeader ? 'shrink-0' : 'min-w-0'"
       >
         {{ title }}

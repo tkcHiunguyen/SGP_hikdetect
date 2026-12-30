@@ -42,3 +42,17 @@ allowed_importers = [
   "backend.features.cameras.mvs",
   "backend.features.cameras.test_camera",
 ]
+
+[[tool.importlinter.contracts]]
+name = "Detection routes do not bypass the controller"
+type = "forbidden"
+source_modules = ["backend.features.detection.router"]
+forbidden_modules = ["backend.features.detection.service", "backend.features.detection.events"]
+allow_indirect_imports = true
+
+[[tool.importlinter.contracts]]
+name = "Detection controllers and services do not import the Socket.IO server directly"
+type = "forbidden"
+source_modules = ["backend.features.detection.controller", "backend.features.detection.service"]
+forbidden_modules = ["backend.socket"]
+allow_indirect_imports = true

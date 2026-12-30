@@ -5,9 +5,11 @@ import AppNumberInput from '@/components/ui/AppNumberInput.vue'
 import AppPanel from '@/components/ui/AppPanel.vue'
 import AppSlider from '@/components/ui/AppSlider.vue'
 import { useCameraStore } from '@/stores/cameraStore.js'
+import { useDetectStore } from '@/stores/detectStore.js'
 import { useImageQuality } from '../useImageQuality.js'
 
 const cameras = useCameraStore()
+const detect = useDetectStore()
 const {
   fields, canSetValue, handleValue, handleStep, handlePreset, handleCommit, warning,
   canApply, saveTarget, handleApply, handleDismiss, handleConfirmApply,
@@ -67,7 +69,7 @@ const {
         compact
         class="w-full"
         aria-haspopup="dialog"
-        :disabled="!canApply"
+        :disabled="!canApply || detect.isRunning"
         :loading="cameras.savingUserSet"
         loading-label="Saving…"
         @click="handleApply"

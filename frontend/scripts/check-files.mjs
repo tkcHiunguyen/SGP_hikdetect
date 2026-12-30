@@ -7,7 +7,7 @@ import rules from '../.dependency-cruiser.cjs'
 import resolver from '../dependency-cruiser.resolve.cjs'
 
 const errors = []
-const folders = ['components', 'features', 'layouts', 'pages', 'services', 'stores', 'styles', 'assets']
+const folders = ['components', 'composables', 'features', 'layouts', 'pages', 'services', 'stores', 'styles', 'assets']
 const { output } = await cruise(['src'], {
   ...rules.options,
   ruleSet: { forbidden: rules.forbidden },
