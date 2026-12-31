@@ -5,6 +5,8 @@ from backend import config
 from backend.exceptions import register_exception_handlers
 from backend.features.cameras.events import camera_events, register_camera_socket_handlers
 from backend.features.cameras.service import camera_service
+from backend.features.clients.events import register_client_socket_handlers
+from backend.features.clients.service import client_service
 from backend.features.detection.events import detection_events, register_detection_socket_handlers
 from backend.features.detection.service import detection_service
 from backend.lifespan import app_lifespan
@@ -15,6 +17,7 @@ app = FastAPI(title="HIK Detect API", lifespan=app_lifespan)
 register_exception_handlers(app)
 app.include_router(router)
 register_camera_socket_handlers(camera_service, camera_events)
+register_client_socket_handlers(client_service)
 register_detection_socket_handlers(detection_service, detection_events)
 app.mount("/socket.io", ASGIApp(socket_server, socketio_path="/"))
 

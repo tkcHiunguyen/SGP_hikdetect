@@ -39,6 +39,11 @@ class ClientDevice(Base):
         nullable=False,
         server_default="web",
     )
+    os_name: Mapped[str | None] = mapped_column(sa.String(64), nullable=True)
+    browser_name: Mapped[str | None] = mapped_column(sa.String(64), nullable=True)
+    screen_resolution: Mapped[str | None] = mapped_column(sa.String(32), nullable=True)
+    device_pixel_ratio: Mapped[float | None] = mapped_column(sa.Float(), nullable=True)
+    timezone: Mapped[str | None] = mapped_column(sa.String(64), nullable=True)
     user_agent: Mapped[str | None] = mapped_column(sa.String(255), nullable=True)
     last_ip: Mapped[str | None] = mapped_column(sa.String(45), nullable=True)
     is_active: Mapped[bool] = mapped_column(sa.Boolean(), nullable=False, server_default=sa.text("1"))

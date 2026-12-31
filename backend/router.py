@@ -1,11 +1,12 @@
 from fastapi import APIRouter
 
 from .features.cameras.router import camera_router, camera_stream_router
+from .features.clients.router import clients_router
 from .features.detection.router import detection_router, detection_stream_router
 from .features.history.router import router as history_router
 from .health import health
 
-FEATURE_ROUTERS = (camera_router, detection_router, history_router)
+FEATURE_ROUTERS = (camera_router, clients_router, detection_router, history_router)
 
 router = APIRouter()
 router.include_router(camera_stream_router)

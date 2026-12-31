@@ -8,6 +8,7 @@ from . import config
 from .db.connection import close_db, init_db, ping_db
 from .features.cameras.service import camera_service
 from .features.cameras.tasks import auto_scan_devices, monitor_connection
+from .features.clients.service import client_service
 from .features.detection.service import detection_service
 from .router import FEATURE_ROUTERS, api
 from .socket import socket_server
@@ -22,6 +23,7 @@ async def app_lifespan(_app: FastAPI):
         ok, err = await ping_db()
         if ok:
             logger.info("MySQL connected (%s:%s/%s).", config.DB_HOST, config.DB_PORT, config.DB_NAME)
+            await client_service.startup()
         else:
             logger.warning("MySQL unavailable (%s:%s/%s): %s", config.DB_HOST, config.DB_PORT, config.DB_NAME, err)
     else:
@@ -47,6 +49,7 @@ async def app_lifespan(_app: FastAPI):
                 try:
                     detection_service.shutdown()
                     camera_service.shutdown()
+                    await client_service.shutdown()
                 finally:
                     await close_db()
                     logger.info("HIK Detect API stopped.")

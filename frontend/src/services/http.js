@@ -1,6 +1,9 @@
+import { getOrCreateClientUid } from './clientIdentity.js'
+
 // Preserve the HTTP status and optional error body for camera action handlers.
 async function requestJson(path, options) {
-  const response = await fetch(path, { cache: 'no-store', ...options })
+  const headers = { 'x-client-id': getOrCreateClientUid(), ...options?.headers }
+  const response = await fetch(path, { cache: 'no-store', ...options, headers })
   if (!response.ok) {
     const error = new Error(`HTTP ${response.status}`)
     error.status = response.status

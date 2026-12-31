@@ -56,3 +56,17 @@ type = "forbidden"
 source_modules = ["backend.features.detection.controller", "backend.features.detection.service"]
 forbidden_modules = ["backend.socket"]
 allow_indirect_imports = true
+
+[[tool.importlinter.contracts]]
+name = "Client routes do not bypass the controller"
+type = "forbidden"
+source_modules = ["backend.features.clients.router"]
+forbidden_modules = ["backend.features.clients.service", "backend.features.clients.events"]
+allow_indirect_imports = true
+
+[[tool.importlinter.contracts]]
+name = "Client controllers and services do not import the Socket.IO server directly"
+type = "forbidden"
+source_modules = ["backend.features.clients.controller", "backend.features.clients.service"]
+forbidden_modules = ["backend.socket"]
+allow_indirect_imports = true
