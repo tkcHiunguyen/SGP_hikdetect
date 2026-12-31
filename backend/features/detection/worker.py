@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections import deque
 from collections.abc import Callable
+from dataclasses import dataclass
 import logging
 import threading
 import time
@@ -21,7 +22,57 @@ logger = logging.getLogger("uvicorn.hik")
 DETECTION_SINK_NAME = "detection"
 STATE_PUBLISH_INTERVAL_SECONDS = 0.25
 WAIT_POLL_INTERVAL_SECONDS = 0.05
+OUTPUT_WAIT_TIMEOUT_SECONDS = 1.0
 FPS_WINDOW_SECONDS = 1.0
+
+
+@dataclass(frozen=True, slots=True)
+class DetectionOutputFrame:
+    device_id: str
+    run_id: str
+    stream_epoch: int
+    frame_index: int
+    captured_at_unix_ms: int
+    width: int
+    height: int
+    pixel_format: str
+    pixels: bytes
+    elapsed_ms: float
+
+
+def _root_buffer(array: np.ndarray) -> object:
+    base: object = array.base
+    while isinstance(base, np.ndarray):
+        base = base.base
+    return base
+
+
+def image_to_output_pixels(image: np.ndarray, source_frame: Frame) -> tuple[int, int, str, bytes]:
+    """Serialize a 2D mono8 or 3D BGR uint8 image to raw bytes for WebSocket preview."""
+    if not isinstance(image, np.ndarray) or image.dtype != np.uint8:
+        raise DetectionParameterError("Detection output image must be a uint8 ndarray.")
+    if image.ndim == 2:
+        height, width = int(image.shape[0]), int(image.shape[1])
+        pixel_format = "mono8"
+    elif image.ndim == 3 and image.shape[2] == 3:
+        height, width = int(image.shape[0]), int(image.shape[1])
+        pixel_format = "bgr8"
+    else:
+        raise DetectionParameterError(f"Unsupported detection output image shape: {image.shape}")
+    if width <= 0 or height <= 0:
+        raise DetectionParameterError(f"Detection output image must be non-empty, got {width}x{height}.")
+
+    if (
+        source_frame.pixel_format == pixel_format
+        and source_frame.width == width
+        and source_frame.height == height
+        and image.flags.c_contiguous
+        and not image.flags.writeable
+        and image.nbytes == len(source_frame.pixels)
+        and _root_buffer(image) is source_frame.pixels
+    ):
+        return width, height, pixel_format, source_frame.pixels
+    return width, height, pixel_format, np.ascontiguousarray(image).tobytes()
 
 
 def _sliding_fps(
@@ -104,9 +155,12 @@ class LiveDetectionWorker:
         self._on_exit = on_exit
         self._publish_interval_s = max(0.02, float(publish_interval_s))
         self._condition = threading.Condition()
+        self._output_ready = threading.Condition()
         self._stop_event = threading.Event()
         self._exited = threading.Event()
         self._pending: Frame | None = None
+        self._latest_output: DetectionOutputFrame | None = None
+        self._output_revision = 0
         self._input_times: deque[float] = deque()
         self._process_times: deque[float] = deque()
         self._processed_frames = 0
@@ -187,10 +241,28 @@ class LiveDetectionWorker:
                 if frame is not None:
                     image = frame_to_image(frame)
                     result = self._engine.process(image, roi=self._roi_tuple)
+                    elapsed_ms = round(float(result.elapsed_ms), 2)
+                    width, height, pixel_format, pixels = image_to_output_pixels(result.image, frame)
+                    output = DetectionOutputFrame(
+                        device_id=self.device_id,
+                        run_id=self.run_id,
+                        stream_epoch=self._stream.epoch,
+                        frame_index=frame.frame_index,
+                        captured_at_unix_ms=frame.captured_at_unix_ms,
+                        width=width,
+                        height=height,
+                        pixel_format=pixel_format,
+                        pixels=pixels,
+                        elapsed_ms=elapsed_ms,
+                    )
                     finished_at = time.monotonic()
+                    with self._output_ready:
+                        self._latest_output = output
+                        self._output_revision += 1
+                        self._output_ready.notify_all()
                     with self._condition:
                         self._processed_frames += 1
-                        self._last_elapsed_ms = round(float(result.elapsed_ms), 2)
+                        self._last_elapsed_ms = elapsed_ms
                         self._last_frame_index = frame.frame_index
                         self._process_times.append(finished_at)
                 now = time.monotonic()
@@ -207,8 +279,20 @@ class LiveDetectionWorker:
                 self._pending = None
                 self._exited.set()
                 self._condition.notify_all()
+            with self._output_ready:
+                self._latest_output = None
+                self._output_ready.notify_all()
             if self._on_exit is not None:
                 self._on_exit(self, error_message)
+
+    def wait_next_output(self, after: int) -> tuple[int, DetectionOutputFrame | None]:
+        with self._output_ready:
+            self._output_ready.wait_for(
+                lambda: not self.running or self._output_revision > after,
+                timeout=OUTPUT_WAIT_TIMEOUT_SECONDS,
+            )
+            output = self._latest_output if self.running and self._output_revision > after else None
+            return self._output_revision, output
 
     def stop(self) -> None:
         self._stop_event.set()
@@ -216,5 +300,8 @@ class LiveDetectionWorker:
         with self._condition:
             self._pending = None
             self._condition.notify_all()
+        with self._output_ready:
+            self._latest_output = None
+            self._output_ready.notify_all()
         if self._thread.is_alive() and threading.current_thread() is not self._thread:
             self._thread.join(timeout=5.0)

@@ -1,8 +1,13 @@
-"""FastAPI HTTP routes for camera spot detection."""
+"""FastAPI HTTP and WebSocket routes for camera spot detection."""
 
 from fastapi import APIRouter
 
-from .controller import get_detection_status, start_live_detection, stop_live_detection
+from .controller import (
+    get_detection_status,
+    start_live_detection,
+    stop_live_detection,
+    stream_detection_frames,
+)
 
 detection_router = APIRouter(prefix="/detection", tags=["detection"])
 detection_router.get(
@@ -27,3 +32,6 @@ detection_router.post(
         409: {"description": "Another camera detection session is active"},
     },
 )(stop_live_detection)
+
+detection_stream_router = APIRouter(prefix="/ws/detection")
+detection_stream_router.websocket("/stream", name="detection_stream")(stream_detection_frames)

@@ -1,6 +1,6 @@
 # Detection Feature (Backend)
 
-Backend tối giản cho trang Detect ở bước `Start Detect`. Thuật toán thật (`run_paper_break`, `run_spot_detection`) chưa được nối — engine đang dùng pass-through trong `core/pipeline_steps.py`.
+Backend tối giản cho trang Detect (Start/Stop live worker và kênh xem ảnh đầu ra `/ws/detection/stream`). Thuật toán thật (`run_paper_break`, `run_spot_detection`) chưa được nối — engine đang dùng pass-through trong `core/pipeline_steps.py`.
 
 ## Endpoints
 
@@ -9,6 +9,7 @@ Backend tối giản cho trang Detect ở bước `Start Detect`. Thuật toán 
 | `GET` | `/api/detection/status` | Trạng thái hiện hành (`idle` / `running` / `error`) |
 | `POST` | `/api/detection/start` | Kiểm tra phiên camera (`409`), validate ROI (`422`), khởi chạy `LiveDetectionWorker` gắn sink vào `StreamRuntime` và phát `detection-state` |
 | `POST` | `/api/detection/stop` | Dừng `LiveDetectionWorker` đang chạy, gỡ sink và phát `detection-state` về `idle` |
+| `WS` | `/ws/detection/stream` | Kênh WebSocket kéo ảnh đầu ra `result.image` (giao thức `"next"` → JSON header + raw `mono8`/`bgr8` bytes) |
 
 ## Socket.IO Events
 

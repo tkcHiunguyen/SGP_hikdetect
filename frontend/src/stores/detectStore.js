@@ -6,6 +6,8 @@ import {
   stopDetection,
 } from '../services/detection/detectionApi.js'
 
+export const DETECT_TOGGLE_COOLDOWN_MS = 3000
+
 const IDLE_STATUS = Object.freeze({
   state: 'idle',
   running: false,
@@ -39,9 +41,14 @@ export const useDetectStore = defineStore('detect', () => {
   const loaded = ref(false)
   const actionPending = ref(null)
   const lastError = ref(null)
+  let toggleCooldownUntilMs = 0
 
   const isRunning = computed(() => status.value.running === true)
   const isBusy = computed(() => actionPending.value !== null)
+
+  function cooldownRemainingMs() {
+    return Math.max(0, toggleCooldownUntilMs - performance.now())
+  }
 
   // Reset live state when the active camera session changes.
   function syncCameraSession(deviceId, connectionId) {
@@ -49,6 +56,7 @@ export const useDetectStore = defineStore('detect', () => {
     activeCameraId.value = deviceId ?? null
     activeConnectionId.value = connectionId ?? null
     sessionRevision.value += 1
+    toggleCooldownUntilMs = 0
     lastError.value = null
     if (
       !deviceId
@@ -79,6 +87,7 @@ export const useDetectStore = defineStore('detect', () => {
   function clearRuntimeOnDisconnect() {
     status.value = { ...IDLE_STATUS }
     lastError.value = null
+    toggleCooldownUntilMs = 0
   }
 
   async function requestLoadInitial() {
@@ -96,12 +105,17 @@ export const useDetectStore = defineStore('detect', () => {
 
   async function requestStartLive({ deviceId, connectionId, roi = null }) {
     if (actionPending.value) return { busy: true }
+    const remainingMs = cooldownRemainingMs()
+    if (remainingMs > 0) return { cooldown: true, remainingMs }
     const rev = sessionRevision.value
     actionPending.value = 'start'
     lastError.value = null
     try {
       const nextStatus = await startDetection({ deviceId, connectionId, roi })
-      if (rev === sessionRevision.value) applyStatus(nextStatus)
+      if (rev === sessionRevision.value) {
+        applyStatus(nextStatus)
+        toggleCooldownUntilMs = performance.now() + DETECT_TOGGLE_COOLDOWN_MS
+      }
       return { ok: true, status: nextStatus }
     } catch (error) {
       const message = errorDetail(error, 'Could not start detection.')
@@ -114,11 +128,16 @@ export const useDetectStore = defineStore('detect', () => {
 
   async function requestStopLive({ deviceId = null, connectionId = null } = {}) {
     if (actionPending.value) return { busy: true }
+    const remainingMs = cooldownRemainingMs()
+    if (remainingMs > 0) return { cooldown: true, remainingMs }
     const rev = sessionRevision.value
     actionPending.value = 'stop'
     try {
       const nextStatus = await stopDetection({ deviceId, connectionId })
-      if (rev === sessionRevision.value) applyStatus(nextStatus)
+      if (rev === sessionRevision.value) {
+        applyStatus(nextStatus)
+        toggleCooldownUntilMs = performance.now() + DETECT_TOGGLE_COOLDOWN_MS
+      }
       return { ok: true, status: nextStatus }
     } catch (error) {
       const message = errorDetail(error, 'Could not stop detection.')

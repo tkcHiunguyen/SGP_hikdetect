@@ -16,10 +16,11 @@ from backend.features.cameras.service import CameraService
 from backend.features.cameras.stream_runtime import Frame, StreamRuntime
 from backend.features.detection import controller as detection_controller
 from backend.features.detection.core.detection_engine import DetectEngine
-from backend.features.detection.errors import DetectionConflictError
+from backend.features.detection.errors import DetectionConflictError, DetectionParameterError
 from backend.features.detection.events import DetectionEventPublisher
 from backend.features.detection.schemas import RoiRect
 from backend.features.detection.service import DetectionService
+from backend.features.detection.worker import frame_to_image, image_to_output_pixels
 from main import app
 
 
@@ -114,6 +115,16 @@ class DetectionCoreTests(unittest.TestCase):
             self.assertEqual(call_order, ["paper_break", "spot_detection"])
             self.assertIs(res.image, clean)
             self.assertGreaterEqual(res.elapsed_ms, 0.0)
+
+    def test_image_to_output_pixels_reuses_untouched_buffer_and_rejects_empty(self) -> None:
+        frame = make_frame(make_paper_image(32, 24), frame_index=1)
+        view = frame_to_image(frame)
+        width, height, pixel_format, pixels = image_to_output_pixels(view, frame)
+        self.assertEqual((width, height, pixel_format), (32, 24, "mono8"))
+        self.assertIs(pixels, frame.pixels)
+
+        with self.assertRaises(DetectionParameterError):
+            image_to_output_pixels(np.empty((0, 0), dtype=np.uint8), frame)
 
     def test_stream_runtime_supports_multiple_concurrent_sinks(self) -> None:
         received_a: list[int] = []
@@ -367,6 +378,94 @@ class DetectionServiceAndApiTests(unittest.IsolatedAsyncioTestCase):
                 self.assertTrue(
                     any(ev == "detection-state" and data["running"] is False for ev, data, _ in fake_sio.events)
                 )
+        finally:
+            service.shutdown()
+            stream.stop()
+
+    async def test_detection_websocket_streams_processed_output_and_closes_on_stop(self) -> None:
+        clean = make_paper_image(32, 24)
+        stream = self._make_runtime_with_images([clean])
+        fake_cam = FakeCameraService()
+        fake_cam.fake_stream = stream
+        service = DetectionService(fake_cam, DetectionEventPublisher(FakeSocketServer()))
+        service.startup()
+
+        async def open_ws(query: str) -> tuple[asyncio.Queue, asyncio.Queue, asyncio.Task]:
+            incoming: asyncio.Queue = asyncio.Queue()
+            outgoing: asyncio.Queue = asyncio.Queue()
+            await incoming.put({"type": "websocket.connect"})
+            scope = {
+                "type": "websocket",
+                "scheme": "ws",
+                "path": "/ws/detection/stream",
+                "query_string": query.encode("utf-8"),
+                "headers": [(b"host", b"127.0.0.1:8000")],
+            }
+            task = asyncio.create_task(app(scope, incoming.get, outgoing.put))
+            return incoming, outgoing, task
+
+        try:
+            with patch.object(detection_controller, "detection_service", service):
+                # Connecting while idle rejects with close code 1008.
+                _in_idle, out_idle, task_idle = await open_ws("device_id=cam-1")
+                accept_ev = await asyncio.wait_for(out_idle.get(), timeout=2.0)
+                self.assertEqual(accept_ev["type"], "websocket.accept")
+                close_ev = await asyncio.wait_for(out_idle.get(), timeout=2.0)
+                self.assertEqual(close_ev["type"], "websocket.close")
+                self.assertEqual(close_ev["code"], 1008)
+                await asyncio.wait_for(task_idle, timeout=2.0)
+
+                # Patch spot step to return a BGR color image so we prove /ws/detection/stream serves image_out.
+                expected_bgr = np.full((24, 32, 3), (10, 200, 30), dtype=np.uint8)
+                with patch(
+                    "backend.features.detection.core.detection_engine.run_spot_detection",
+                    return_value=expected_bgr,
+                ):
+                    status, _, raw = await asgi_request(
+                        "POST",
+                        "/api/detection/start",
+                        {"device_id": "cam-1", "connection_id": CONN_ID},
+                    )
+                    self.assertEqual(status, 200)
+                    run_id = json.loads(raw)["run_id"]
+
+                    incoming, outgoing, ws_task = await open_ws(f"device_id=cam-1&run_id={run_id}")
+                    accept_ev = await asyncio.wait_for(outgoing.get(), timeout=2.0)
+                    self.assertEqual(accept_ev["type"], "websocket.accept")
+
+                    # Pull one processed output frame (skipping any initial waiting reply).
+                    header = None
+                    for _ in range(5):
+                        await incoming.put({"type": "websocket.receive", "text": "next"})
+                        msg = await asyncio.wait_for(outgoing.get(), timeout=2.0)
+                        self.assertEqual(msg["type"], "websocket.send")
+                        parsed = json.loads(msg["text"])
+                        if parsed["type"] == "frame":
+                            header = parsed
+                            break
+                        self.assertEqual(parsed["type"], "waiting")
+                    self.assertIsNotNone(header)
+                    assert header is not None
+                    self.assertEqual(header["device_id"], "cam-1")
+                    self.assertEqual(header["run_id"], run_id)
+                    self.assertEqual(header["width"], 32)
+                    self.assertEqual(header["height"], 24)
+                    self.assertEqual(header["pixel_format"], "bgr8")
+
+                    pixels_msg = await asyncio.wait_for(outgoing.get(), timeout=2.0)
+                    self.assertEqual(pixels_msg["type"], "websocket.send")
+                    self.assertEqual(pixels_msg["bytes"], expected_bgr.tobytes())
+
+                    # Stopping live detection closes the open /ws/detection/stream cleanly.
+                    status_stop, _, _ = await asgi_request(
+                        "POST",
+                        "/api/detection/stop",
+                        {"device_id": "cam-1", "connection_id": CONN_ID},
+                    )
+                    self.assertEqual(status_stop, 200)
+                    close_msg = await asyncio.wait_for(outgoing.get(), timeout=2.5)
+                    self.assertEqual(close_msg["type"], "websocket.close")
+                    await asyncio.wait_for(ws_task, timeout=2.5)
         finally:
             service.shutdown()
             stream.stop()

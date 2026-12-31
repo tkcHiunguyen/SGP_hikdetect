@@ -18,6 +18,8 @@ export function useDetectHeader() {
   const detect = useDetectStore()
   const roi = useRoi()
   const toast = useToast()
+  let cooldownToastId = null
+  let cooldownToastSeconds = null
 
   const inputFpsText = computed(() => `Input ${formatFps(detect.status.inputFps, detect.isRunning)} FPS`)
   const processFpsText = computed(() => `Process ${formatFps(detect.status.processingFps, detect.isRunning)} FPS`)
@@ -45,6 +47,26 @@ export function useDetectHeader() {
     detect.showGrid = !detect.showGrid
   }
 
+  function clearCooldownNotice() {
+    if (cooldownToastId !== null) toast.dismiss(cooldownToastId)
+    cooldownToastId = null
+    cooldownToastSeconds = null
+  }
+
+  function warnToggleCooldown(remainingMs) {
+    const seconds = Math.max(1, Math.ceil(remainingMs / 1000))
+    const toastActive = cooldownToastId !== null
+      && toast.toasts.value.some(item => item.id === cooldownToastId)
+    if (toastActive && cooldownToastSeconds === seconds) return
+    if (toastActive) toast.dismiss(cooldownToastId)
+    cooldownToastSeconds = seconds
+    cooldownToastId = toast.warning({
+      title: 'Please wait',
+      message: `Try after ${seconds}s`,
+      durationMs: Math.max(1000, Math.ceil(remainingMs)),
+    })
+  }
+
   // Start or stop live detection on the active camera stream.
   async function handleToggleDetect() {
     if (detect.isRunning) {
@@ -52,7 +74,11 @@ export function useDetectHeader() {
         deviceId: detect.status.deviceId ?? cameras.connectedDeviceId,
         connectionId: detect.status.connectionId ?? cameras.connectionId,
       })
-      if (result?.error) toast.error({ title: 'Stop detect failed', message: result.error })
+      if (result?.cooldown) warnToggleCooldown(result.remainingMs)
+      else {
+        clearCooldownNotice()
+        if (result?.error) toast.error({ title: 'Stop detect failed', message: result.error })
+      }
       return
     }
     if (!canStart.value) return
@@ -64,7 +90,11 @@ export function useDetectHeader() {
       connectionId: cameras.connectionId,
       roi: activeRoi,
     })
-    if (result?.error) toast.error({ title: 'Start detect failed', message: result.error })
+    if (result?.cooldown) warnToggleCooldown(result.remainingMs)
+    else {
+      clearCooldownNotice()
+      if (result?.error) toast.error({ title: 'Start detect failed', message: result.error })
+    }
   }
 
   return {

@@ -201,7 +201,7 @@ function handleActualZoom() {
   border-color: var(--hk-primary);
   border-left-color: var(--hk-primary);
   background-color: var(--hk-primary);
-  color: var(--hk-black);
+  color: var(--hk-white);
 }
 
 .detect-status.status-badge[data-state='error'] {

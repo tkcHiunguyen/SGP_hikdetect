@@ -98,7 +98,7 @@ Nút **Show histogram** chỉ bật khi Live View đang hiển thị ảnh. Bi�
 
 ## Detect
 
-Trang **Detect** gồm header điều khiển (`Status`, 4 chỉ số live `Input FPS`, `Process FPS`, thời gian xử lý `ms` và số `Frame`, các nút icon `Grid` / `Fit` / `1:1` cùng nút `Start Detect` / `Stop Detect`), viewport hiển thị ảnh camera kèm khung ROI và mask đen vùng ngoài ROI, cùng hai panel trống chờ gắn nội dung (`Latest Spot`, `Spot Events`). Nút `Start Detect` chỉ bật khi camera đang stream, gửi `POST /api/detection/start` kèm ROI đang bật hoặc `null`, và nhận cập nhật trạng thái/chỉ số qua Socket.IO `detection-state`; các nút `Spot reference` và `Config` chưa nối chức năng.
+Trang **Detect** gồm header điều khiển (`Status`, 4 chỉ số live `Input FPS`, `Process FPS`, thời gian xử lý `ms` và số `Frame`, các nút icon `Grid` / `Fit` / `1:1` cùng nút `Start Detect` / `Stop Detect`), viewport hiển thị ảnh kèm khung ROI và mask đen vùng ngoài ROI, cùng hai panel trống chờ gắn nội dung (`Latest Spot`, `Spot Events`). Khi `Idle`, viewport lấy ảnh raw từ `/ws/camera/stream`; khi bấm `Start Detect` (`Running`), viewport tự chuyển sang `/ws/detection/stream` nhận ảnh đầu ra từ `LiveDetectionWorker` và chuyển ngược lại khi `Stop Detect`. Nút `Start Detect` chỉ bật khi camera đang stream, gửi `POST /api/detection/start` kèm ROI đang bật hoặc `null`, nhận cập nhật trạng thái/chỉ số qua Socket.IO `detection-state`, và áp dụng cooldown 3 giây kèm toast cảnh báo sau mỗi lần Start/Stop thành công; các nút `Spot reference` và `Config` chưa nối chức năng.
 
 ## Gọi component UI
 
