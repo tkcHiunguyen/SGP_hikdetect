@@ -4,6 +4,8 @@ from contextlib import asynccontextmanager
 
 from fastapi import FastAPI
 
+from . import config
+from .db.connection import close_db, init_db, ping_db
 from .features.cameras.service import camera_service
 from .features.cameras.tasks import auto_scan_devices, monitor_connection
 from .features.detection.service import detection_service
@@ -15,6 +17,15 @@ logger = logging.getLogger("uvicorn.hik")
 
 @asynccontextmanager
 async def app_lifespan(_app: FastAPI):
+    engine = init_db()
+    if engine is not None:
+        ok, err = await ping_db()
+        if ok:
+            logger.info("MySQL connected (%s:%s/%s).", config.DB_HOST, config.DB_PORT, config.DB_NAME)
+        else:
+            logger.warning("MySQL unavailable (%s:%s/%s): %s", config.DB_HOST, config.DB_PORT, config.DB_NAME, err)
+    else:
+        logger.info("MySQL not configured (set DB_USER and DB_NAME in .env to enable).")
     camera_service.startup()
     detection_service.startup()
     for feature_router in FEATURE_ROUTERS:
@@ -33,6 +44,9 @@ async def app_lifespan(_app: FastAPI):
             try:
                 await socket_server.shutdown()
             finally:
-                detection_service.shutdown()
-                camera_service.shutdown()
-                logger.info("HIK Detect API stopped.")
+                try:
+                    detection_service.shutdown()
+                    camera_service.shutdown()
+                finally:
+                    await close_db()
+                    logger.info("HIK Detect API stopped.")
