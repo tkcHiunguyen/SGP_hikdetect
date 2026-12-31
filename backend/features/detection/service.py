@@ -104,6 +104,10 @@ class DetectionService:
         async with self._lock:
             return self._build_status_locked()
 
+    def is_live_running(self) -> bool:
+        """Return True while a live detection worker is actively processing frames."""
+        return self._worker is not None and self._worker.running
+
     async def current_worker(self) -> LiveDetectionWorker | None:
         async with self._lock:
             return self._worker if self._worker is not None and self._worker.running else None

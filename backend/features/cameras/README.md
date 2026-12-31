@@ -191,6 +191,12 @@ Mỗi phiên thu bắt đầu đo từ ảnh hợp lệ đầu tiên. Sau ít nh
 
 Trong lúc đang quay, **Apply UserSet1** và **Reboot Camera** trả HTTP `409`; **Stop acquisition**, **Disconnect** và mất kết nối đột ngột tự dừng và đóng file trước khi ngắt. Lỗi đĩa đầy (`< 128 MB`), đổi kích thước/định dạng frame hoặc lỗi FFmpeg chỉ dừng job quay và phát `state = "error"` qua `camera-recording`, không làm dừng Live View.
 
+## ROI (MySQL)
+
+`GET /api/camera/roi?device_id=...&connection_id=...` đọc hồ sơ ROI đã lưu trong bảng `camera_roi_profiles` theo khóa phần cứng bền vững (`{transport}:{serial}` → `mac:...` → `id:...`) của camera đang kết nối. Các thiết bị quét thấy trong `scan_devices` và lúc `connect_device` đều được tự động upsert vào `camera_devices`.
+
+`POST /api/camera/roi` nhận `{"device_id", "connection_id", "enabled", "rect": {"x", "y", "width", "height"}, "frame_width", "frame_height"}`, xác thực phiên kết nối (`409`), khóa chỉnh sửa khi **Live Detect** đang chạy (`409`), kiểm tra biên khung ảnh (`422`), lưu vào `camera_roi_profiles` kèm `updated_by_client_id` (từ header `x-client-id`) rồi phát Socket.IO `camera-roi` cho các tab đang mở.
+
 ## Kiểm tra
 
 Từ thư mục gốc, chạy bộ kiểm tra camera bằng SDK giả lập. Bộ kiểm tra không mở camera thật và không cần chạy Uvicorn.

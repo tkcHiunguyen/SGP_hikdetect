@@ -1,8 +1,11 @@
-import { isCameraList, isConnectionStatus, readAutoExposureEvent, readRecordingStatus } from './cameraApi.js'
+import {
+  isCameraList, isConnectionStatus, readAutoExposureEvent, readCameraRoiEvent, readRecordingStatus,
+} from './cameraApi.js'
 
 // Subscribe to device scans and camera state for the lifetime of App.vue.
 export function listenForCameraEvents(
-  socket, applyDevices, applyConnectionStatus, clearConnectionStatus, applyAutoExposureStatus, applyRecordingStatus,
+  socket, applyDevices, applyConnectionStatus, clearConnectionStatus,
+  applyAutoExposureStatus, applyRecordingStatus, applyRoiProfile,
 ) {
   function receiveDevices(results) {
     if (isCameraList(results)) applyDevices(results, 'socket')
@@ -36,6 +39,17 @@ export function listenForCameraEvents(
     applyRecordingStatus?.(snapshot)
   }
 
+  function receiveRoiProfile(status) {
+    let snapshot
+    try {
+      snapshot = readCameraRoiEvent(status)
+    } catch {
+      console.log('[Socket.IO] camera-roi received invalid status')
+      return
+    }
+    applyRoiProfile?.(snapshot)
+  }
+
   // A lost Socket.IO connection invalidates live status but leaves the last scan intact.
   function clearConnection() {
     clearConnectionStatus?.()
@@ -45,12 +59,14 @@ export function listenForCameraEvents(
   socket.on('camera-connection', receiveConnectionStatus)
   socket.on('camera-auto-exposure', receiveAutoExposureStatus)
   socket.on('camera-recording', receiveRecordingStatus)
+  socket.on('camera-roi', receiveRoiProfile)
   socket.on('disconnect', clearConnection)
   return () => {
     socket.off('camera-devices', receiveDevices)
     socket.off('camera-connection', receiveConnectionStatus)
     socket.off('camera-auto-exposure', receiveAutoExposureStatus)
     socket.off('camera-recording', receiveRecordingStatus)
+    socket.off('camera-roi', receiveRoiProfile)
     socket.off('disconnect', clearConnection)
   }
 }

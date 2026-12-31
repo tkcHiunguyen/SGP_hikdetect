@@ -9,16 +9,17 @@ from pathlib import Path
 from uuid import uuid4
 
 from . import mvs
-from .errors import CameraConflictError, CameraNotFoundError
+from .errors import CameraConflictError, CameraNotFoundError, CameraParameterError
 from .events import CameraEventPublisher, camera_events
 from .recorder import (
     FFmpegMp4Writer, RecordingFileManager, RecordingResult, VideoRecorder, build_download_filename,
     choose_recording_fps,
 )
+from .repository import CameraRepository, build_camera_key
 from .schemas import (
-    AutoExposureRequest, AutoExposureStatusResponse, CameraConnectionStatus, CameraSummary, ConnectDeviceRequest,
-    DiscardRecordingResponse, ImageQualityResponse, ImageQualityUpdateRequest, RecordingStatusResponse,
-    UserSetSaveRequest, UserSetSaveResponse,
+    AutoExposureRequest, AutoExposureStatusResponse, CameraConnectionStatus, CameraRoiResponse,
+    CameraRoiUpdateRequest, CameraSummary, ConnectDeviceRequest, DiscardRecordingResponse, ImageQualityResponse,
+    ImageQualityUpdateRequest, RecordingStatusResponse, UserSetSaveRequest, UserSetSaveResponse,
 )
 from .stream_runtime import StreamRuntime
 
@@ -32,16 +33,25 @@ class CameraService:
         *,
         recording_files: RecordingFileManager | None = None,
         writer_factory: Callable = FFmpegMp4Writer,
+        repository: CameraRepository | None = None,
+        roi_lock_check: Callable[[], bool] | None = None,
     ):
         self._device_lock = asyncio.Lock()
         self._devices: list[CameraSummary] | None = None
+        self._connected_summary: CameraSummary | None = None
+        self._connected_connection_id: str | None = None
         self._events = events if events is not None else CameraEventPublisher()
         self._recording_files = recording_files if recording_files is not None else RecordingFileManager()
         self._writer_factory = writer_factory
+        self._repo = repository if repository is not None else CameraRepository()
+        self._roi_lock_check = roi_lock_check
         self._recorder: VideoRecorder | None = None
         self._recording_stream: StreamRuntime | None = None
         self._recording_status = RecordingStatusResponse()
         self._background_tasks: set[asyncio.Task] = set()
+
+    def set_roi_lock_check(self, check: Callable[[], bool] | None) -> None:
+        self._roi_lock_check = check
 
     def startup(self) -> None:
         self._recording_files.cleanup_directory()
@@ -52,6 +62,7 @@ class CameraService:
             devices = await asyncio.to_thread(mvs.enumerate_devices)
             logger.info("Camera scan complete (%d found).", len(devices))
             self._devices = devices
+        await self._repo.upsert_cameras(devices)
         await self._events.publish_devices(devices)
         return devices
 
@@ -275,9 +286,105 @@ class CameraService:
             await self._events.publish_auto_exposure(status)
             return status
 
+    def _resolve_camera_summary(self, device_id: str) -> CameraSummary:
+        if self._connected_summary is not None and self._connected_summary.device_id == device_id:
+            return self._connected_summary
+        match = next((device for device in self._devices or () if device.device_id == device_id), None)
+        if match is not None:
+            return match
+        return CameraSummary(
+            device_id=device_id,
+            model="",
+            serial="",
+            ip=None,
+            transport="",
+            device_user=None,
+            mac_address=None,
+            subnet_mask=None,
+            gateway=None,
+            manufacturer=None,
+            version=None,
+            occupy_user=None,
+        )
+
+    async def get_roi(self, device_id: str, connection_id: str) -> CameraRoiResponse:
+        async with self._device_lock:
+            status = await asyncio.to_thread(mvs.connection_status)
+            if not status.connected or status.device_id != device_id or status.connection_id != connection_id:
+                raise CameraConflictError("The confirmed camera connection is no longer active.")
+            summary = self._resolve_camera_summary(device_id)
+        camera_key = build_camera_key(summary)
+        stored = await self._repo.get_roi(camera_key) if camera_key is not None else None
+        if stored is None:
+            return CameraRoiResponse(device_id=device_id, connection_id=connection_id)
+        enabled, rect, frame_width, frame_height = stored
+        return CameraRoiResponse(
+            device_id=device_id,
+            connection_id=connection_id,
+            enabled=enabled,
+            rect=rect,
+            frame_width=frame_width,
+            frame_height=frame_height,
+        )
+
+    async def save_roi(
+        self,
+        request: CameraRoiUpdateRequest,
+        *,
+        client_uid: str | None = None,
+    ) -> CameraRoiResponse:
+        async with self._device_lock:
+            status = await asyncio.to_thread(mvs.connection_status)
+            if (
+                not status.connected
+                or status.device_id != request.device_id
+                or status.connection_id != request.connection_id
+            ):
+                raise CameraConflictError("The confirmed camera connection is no longer active.")
+            if self._roi_lock_check is not None and self._roi_lock_check():
+                raise CameraConflictError("Stop Live Detect before changing ROI.")
+            stream = mvs.current_stream()
+            latest = stream.latest_frame() if stream is not None and stream.running else None
+            if latest is not None and (
+                request.rect.x + request.rect.width > latest.width
+                or request.rect.y + request.rect.height > latest.height
+            ):
+                raise CameraParameterError(
+                    f"ROI ({request.rect.x}, {request.rect.y}, {request.rect.width}x{request.rect.height}) "
+                    f"is outside the {latest.width}x{latest.height} camera frame."
+                )
+            summary = self._resolve_camera_summary(request.device_id)
+        saved = await self._repo.save_roi(
+            summary,
+            enabled=request.enabled,
+            rect=request.rect,
+            frame_width=request.frame_width,
+            frame_height=request.frame_height,
+            client_uid=client_uid,
+        )
+        if not saved:
+            raise RuntimeError("Could not save ROI because the database is unavailable.")
+        response = CameraRoiResponse(
+            device_id=request.device_id,
+            connection_id=request.connection_id,
+            enabled=request.enabled,
+            rect=request.rect,
+            frame_width=request.frame_width,
+            frame_height=request.frame_height,
+        )
+        async with self._device_lock:
+            if self._connected_connection_id in (None, request.connection_id):
+                await self._events.publish_roi(response)
+        return response
+
     async def refresh_connection_status(self) -> CameraConnectionStatus:
         async with self._device_lock:
             status = await asyncio.to_thread(mvs.connection_status)
+            if not status.connected:
+                self._connected_summary = None
+                self._connected_connection_id = None
+            else:
+                self._connected_connection_id = status.connection_id
             if self._recorder is not None and (not status.connected or not status.streaming):
                 reason = "Camera disconnected during recording." if not status.connected else "Camera stream stopped during recording."
                 await self._finalize_active_recording_locked(reason)
@@ -297,7 +404,26 @@ class CameraService:
                 raise CameraNotFoundError(str(exc)) from exc
             except ValueError as exc:
                 raise CameraConflictError(str(exc)) from exc
-            return await self._publish_connection(status)
+            self._connected_summary = current
+            self._connected_connection_id = status.connection_id
+            published = await self._publish_connection(status)
+        await self._repo.upsert_camera(current)
+        camera_key = build_camera_key(current)
+        if published.connected and published.device_id and published.connection_id and camera_key is not None:
+            stored = await self._repo.get_roi(camera_key)
+            if stored is not None:
+                enabled, rect, frame_width, frame_height = stored
+                async with self._device_lock:
+                    if self._connected_summary is current and self._connected_connection_id == published.connection_id:
+                        await self._events.publish_roi(CameraRoiResponse(
+                            device_id=published.device_id,
+                            connection_id=published.connection_id,
+                            enabled=enabled,
+                            rect=rect,
+                            frame_width=frame_width,
+                            frame_height=frame_height,
+                        ))
+        return published
 
     async def _publish_after_error(self) -> None:
         # Acquisition can stop even when a later SDK call fails.
@@ -333,6 +459,8 @@ class CameraService:
             except (OSError, RuntimeError):
                 await self._publish_after_error()
                 raise
+            self._connected_summary = None
+            self._connected_connection_id = None
             return await self._publish_connection(CameraConnectionStatus(connected=False, device_id=None))
 
     async def save_user_set(self, request: UserSetSaveRequest) -> UserSetSaveResponse:
@@ -358,6 +486,8 @@ class CameraService:
                 await asyncio.to_thread(mvs.disconnect_device, device_id)
             except ValueError as exc:
                 raise CameraConflictError(str(exc)) from exc
+            self._connected_summary = None
+            self._connected_connection_id = None
             return await self._publish_connection(CameraConnectionStatus(connected=False, device_id=None))
 
     def shutdown(self) -> None:
@@ -376,6 +506,8 @@ class CameraService:
             mvs.close_sdk()
         finally:
             self._devices = None
+            self._connected_summary = None
+            self._connected_connection_id = None
             self._events.reset()
 
 

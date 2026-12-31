@@ -1,24 +1,8 @@
 import { defineStore } from 'pinia'
+import { getCameraRoi, saveCameraRoi } from '../services/camera/cameraApi.js'
 
 const DEFAULT_SIDEBAR_WIDTH_PX = 270
-const ROI_STORAGE_PREFIX = 'hik-roi:'
 export const ROI_MIN_SIZE_PX = 16
-
-function validRoiProfile(value) {
-  const rect = value?.rect
-  if (!Array.isArray(rect) || rect.length !== 4 || rect.some(item => !Number.isInteger(item))) return null
-  const [x, y, width, height] = rect
-  if (x < 0 || y < 0 || width <= 0 || height <= 0) return null
-  return { rect: { x, y, width, height }, enabled: value.enabled === true }
-}
-
-function loadRoiProfile(cameraKey) {
-  try {
-    return validRoiProfile(JSON.parse(globalThis.localStorage?.getItem(ROI_STORAGE_PREFIX + cameraKey) ?? 'null'))
-  } catch {
-    return null
-  }
-}
 
 function clampRoi(rect, frameSize) {
   if (!rect || !frameSize?.width || !frameSize?.height) return null
@@ -30,6 +14,10 @@ function clampRoi(rect, frameSize) {
   return { x, y, width, height }
 }
 
+function errorDetail(error, fallback) {
+  return typeof error?.body?.detail === 'string' && error.body.detail ? error.body.detail : fallback
+}
+
 export const useStreamStore = defineStore('stream', {
   state: () => ({
     sourcesWidth: DEFAULT_SIDEBAR_WIDTH_PX,
@@ -37,31 +25,113 @@ export const useStreamStore = defineStore('stream', {
     controlWidth: DEFAULT_SIDEBAR_WIDTH_PX,
     controlCollapsed: false,
     roiCameraKey: null,
+    roiConnectionId: null,
+    roiSessionRevision: 0,
     roiFrameSize: null,
     roiPendingRect: null,
     roiPreviewActive: false,
     roiEnabled: false,
     roiEditing: false,
+    roiLoading: false,
+    roiSaving: false,
+    roiLoaded: false,
     roiRect: null,
     roiDraft: null,
   }),
   actions: {
-    resetRoiForCamera(cameraKey) {
-      if (cameraKey === this.roiCameraKey) return
-      this.roiCameraKey = cameraKey ?? null
+    resetRoiForCamera(cameraKey, connectionId = null) {
+      const nextKey = cameraKey ?? null
+      const nextConn = connectionId ?? null
+      if (nextKey === this.roiCameraKey && nextConn === this.roiConnectionId) return
+      this.roiCameraKey = nextKey
+      this.roiConnectionId = nextConn
+      this.roiSessionRevision += 1
       this.roiEditing = false
+      this.roiLoading = false
+      this.roiSaving = false
+      this.roiLoaded = false
       this.roiPreviewActive = false
       this.roiFrameSize = null
       this.roiPendingRect = null
-      if (!cameraKey) {
-        this.roiEnabled = false
-        this.roiRect = this.roiDraft = null
-        return
-      }
-      const profile = loadRoiProfile(cameraKey)
-      this.roiEnabled = profile?.enabled ?? false
-      this.roiPendingRect = profile?.rect ?? null
+      this.roiEnabled = false
       this.roiRect = this.roiDraft = null
+    },
+    applyRoiProfile(profile) {
+      if (!profile || profile.deviceId !== this.roiCameraKey) return
+      if (this.roiConnectionId && profile.connectionId && profile.connectionId !== this.roiConnectionId) return
+      this.roiLoaded = true
+      this.roiEnabled = profile.enabled === true
+      if (profile.rect) {
+        if (this.roiFrameSize) {
+          const next = clampRoi(profile.rect, this.roiFrameSize)
+          this.roiPendingRect = null
+          this.roiRect = next
+          if (!this.roiEditing && next) this.roiDraft = { ...next }
+        } else {
+          this.roiPendingRect = { ...profile.rect }
+        }
+      } else {
+        this.roiPendingRect = null
+        if (this.roiFrameSize && !this.roiRect) {
+          const full = { x: 0, y: 0, ...this.roiFrameSize }
+          this.roiRect = full
+          if (!this.roiEditing) this.roiDraft = { ...full }
+        }
+      }
+    },
+    async requestLoadRoi(deviceId, connectionId) {
+      if (!deviceId || !connectionId) return { skipped: true }
+      if (
+        deviceId === this.roiCameraKey
+        && connectionId === this.roiConnectionId
+        && (this.roiLoaded || this.roiLoading)
+      ) {
+        return { cached: true }
+      }
+      const rev = this.roiSessionRevision
+      this.roiLoading = true
+      try {
+        const profile = await getCameraRoi(deviceId, connectionId)
+        if (rev === this.roiSessionRevision) this.applyRoiProfile(profile)
+        return { ok: true, profile }
+      } catch (error) {
+        const message = errorDetail(error, 'Could not load camera ROI.')
+        console.log('[ROI] Load failed', error.message, error.body ?? error)
+        return { error: message }
+      } finally {
+        if (rev === this.roiSessionRevision) this.roiLoading = false
+      }
+    },
+    async requestSaveRoi({ enabled = this.roiEnabled, rect = this.roiDraft ?? this.roiRect, exitEditing = false } = {}) {
+      if (this.roiSaving) return { busy: true }
+      if (!this.roiCameraKey || !this.roiConnectionId || !this.roiFrameSize || !rect) {
+        return { error: 'Camera ROI is not ready to save.' }
+      }
+      const next = clampRoi(rect, this.roiFrameSize)
+      if (!next) return { error: 'Invalid ROI coordinates.' }
+      const rev = this.roiSessionRevision
+      this.roiSaving = true
+      try {
+        const confirmed = await saveCameraRoi({
+          deviceId: this.roiCameraKey,
+          connectionId: this.roiConnectionId,
+          enabled: Boolean(enabled),
+          rect: next,
+          frameWidth: this.roiFrameSize.width,
+          frameHeight: this.roiFrameSize.height,
+        })
+        if (rev === this.roiSessionRevision) {
+          if (exitEditing) this.roiEditing = false
+          this.applyRoiProfile(confirmed)
+        }
+        return { ok: true, rect: confirmed.rect ?? next, enabled: confirmed.enabled }
+      } catch (error) {
+        const message = errorDetail(error, 'Could not save camera ROI.')
+        console.log('[ROI] Save failed', error.message, error.body ?? error)
+        return { error: message }
+      } finally {
+        if (rev === this.roiSessionRevision) this.roiSaving = false
+      }
     },
     setRoiFrameSize(size) {
       if (!size?.width || !size?.height) return
@@ -86,7 +156,6 @@ export const useStreamStore = defineStore('stream', {
     },
     setRoiEnabled(enabled) {
       this.roiEnabled = Boolean(enabled)
-      this.persistRoi()
     },
     setRoiEditing(editing) {
       this.roiEditing = Boolean(editing) && this.roiPreviewActive && !!this.roiRect
@@ -113,18 +182,6 @@ export const useStreamStore = defineStore('stream', {
       this.roiRect = next
       this.roiDraft = { ...next }
       this.roiEditing = false
-      this.persistRoi()
-    },
-    persistRoi() {
-      if (!this.roiCameraKey || !this.roiRect) return
-      try {
-        globalThis.localStorage?.setItem(ROI_STORAGE_PREFIX + this.roiCameraKey, JSON.stringify({
-          rect: [this.roiRect.x, this.roiRect.y, this.roiRect.width, this.roiRect.height],
-          enabled: this.roiEnabled,
-        }))
-      } catch {
-        // Local persistence is optional. The active session remains usable when storage is unavailable.
-      }
     },
   },
 })

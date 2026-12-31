@@ -10,17 +10,21 @@ import { useRoi } from '@/composables/useRoi.js'
 const toast = useToast()
 
 const {
-  frameSize, enabled, editing, draft, ready, canEdit,
+  frameSize, enabled, editing, saving, locked, draft, ready, canEdit,
   minSize, widthMax, heightMax, offsetXMax, offsetYMax,
   setEnabled, toggleEditing, updateDraft, center, fullFrame, save,
 } = useRoi()
 
 function isDraftDisabled() {
-  return !ready.value || !editing.value
+  return !ready.value || !editing.value || locked.value || saving.value
 }
 
-// ROI panel toggle, draft edits and commit actions.
-function handleEnabled(value) { setEnabled(value) }
+// ROI panel toggle, draft edits and MySQL save actions.
+async function handleEnabled(value) {
+  const result = await setEnabled(value)
+  if (result?.error) toast.error({ title: 'ROI update failed', message: result.error })
+}
+
 function handleEdit() { toggleEditing() }
 function handleWidth(value) { updateDraft('width', value) }
 function handleHeight(value) { updateDraft('height', value) }
@@ -28,10 +32,14 @@ function handleOffsetX(value) { updateDraft('x', value) }
 function handleOffsetY(value) { updateDraft('y', value) }
 function handleCenter() { center() }
 function handleFullFrame() { fullFrame() }
-function handleSave() {
-  const current = draft.value
-  save()
-  if (current) toast.success({ title: 'ROI saved', message: `${current.width} × ${current.height} px` })
+
+async function handleSave() {
+  const result = await save()
+  if (result?.ok && result.rect) {
+    toast.success({ title: 'ROI saved', message: `${result.rect.width} × ${result.rect.height} px` })
+  } else if (result?.error) {
+    toast.error({ title: 'Save ROI failed', message: result.error })
+  }
 }
 </script>
 
@@ -42,7 +50,7 @@ function handleSave() {
         label="Use ROI for inspection"
         compact
         :model-value="enabled"
-        :disabled="!ready"
+        :disabled="!ready || locked || saving"
         @update:model-value="handleEnabled"
       />
       <AppButton
@@ -141,10 +149,22 @@ function handleSave() {
         </div>
       </div>
       <div class="flex gap-1.5">
-        <AppButton variant="outline" compact class="min-w-0 flex-1" :disabled="!editing" @click="handleCenter">Center</AppButton>
-        <AppButton variant="outline" compact class="min-w-0 flex-1" :disabled="!editing" @click="handleFullFrame">Full Frame</AppButton>
+        <AppButton variant="outline" compact class="min-w-0 flex-1" :disabled="isDraftDisabled()" @click="handleCenter">Center</AppButton>
+        <AppButton variant="outline" compact class="min-w-0 flex-1" :disabled="isDraftDisabled()" @click="handleFullFrame">Full Frame</AppButton>
       </div>
-      <AppButton variant="primary" compact :disabled="!editing" @click="handleSave">Save ROI</AppButton>
+      <AppButton
+        variant="primary"
+        compact
+        :disabled="isDraftDisabled()"
+        :loading="saving"
+        loading-label="Saving…"
+        @click="handleSave"
+      >
+        Save ROI
+      </AppButton>
+      <p v-if="locked" class="m-0 text-[color:var(--hk-text-muted)]">
+        ROI is locked while Live Detect is running.
+      </p>
       <span class="text-[color:var(--hk-text-muted)] tabular-nums" aria-live="polite">
         {{ frameSize.width }} × {{ frameSize.height }} px frame
       </span>

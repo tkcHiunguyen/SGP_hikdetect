@@ -9,6 +9,7 @@ import { renderToString } from 'vue/server-renderer'
 import { listenForCameraEvents } from '../src/services/camera/cameraSocket.js'
 import { openCameraStream } from '../src/services/camera/cameraStreamSocket.js'
 import { useCameraStore } from '../src/stores/cameraStore.js'
+import { useDetectStore } from '../src/stores/detectStore.js'
 import { ROI_MIN_SIZE_PX, useStreamStore } from '../src/stores/streamStore.js'
 import { useRoi } from '../src/composables/useRoi.js'
 import { useCameraPreview } from '../src/features/stream/live_stream/useCameraPreview.js'
@@ -202,28 +203,42 @@ test('ROI mapping follows the source frame through rotation and zoom', t => {
   }
 })
 
-test('ROI store clamps drafts, exits edit when preview stops and persists per camera', t => {
-  const storage = new Map()
-  globalThis.localStorage = {
-    getItem: key => storage.has(key) ? storage.get(key) : null,
-    setItem: (key, value) => storage.set(key, String(value)),
+test('ROI store clamps drafts, exits edit when preview stops and persists via MySQL API', async t => {
+  const connId = 'a'.repeat(32)
+  const calls = []
+  const previousFetch = globalThis.fetch
+  globalThis.fetch = async (path, options) => {
+    calls.push({ path, method: options?.method ?? 'GET', body: options?.body ? JSON.parse(options.body) : null })
+    if (options?.method === 'POST') {
+      const body = JSON.parse(options.body)
+      return {
+        ok: true,
+        status: 200,
+        json: async () => body,
+      }
+    }
+    return {
+      ok: true,
+      status: 200,
+      json: async () => ({
+        device_id: 'cam-a',
+        connection_id: connId,
+        enabled: true,
+        rect: { x: 600, y: 450, width: 400, height: 300 },
+        frame_width: 1600,
+        frame_height: 1200,
+      }),
+    }
   }
   const pinia = setActivePinia(createPinia())
   t.after(() => {
     disposePinia(pinia)
-    delete globalThis.localStorage
+    globalThis.fetch = previousFetch
   })
 
   const store = useStreamStore()
-  storage.set('hik-roi:cam-bad', '{invalid json')
-  store.resetRoiForCamera('cam-bad')
-  store.setRoiFrameSize({ width: 10, height: 12 })
-  assert.deepEqual(store.roiRect, { x: 0, y: 0, width: 10, height: 12 })
-
-  // Edit requires an active preview and Cancel reverts unsaved changes.
-  store.resetRoiForCamera('cam-a')
+  store.resetRoiForCamera('cam-a', connId)
   store.setRoiFrameSize({ width: 1600, height: 1200 })
-  assert.equal(storage.has('hik-roi:cam-a'), false)
   store.setRoiFrameSize({ width: 2448, height: 2048 })
   assert.deepEqual(store.roiRect, { x: 0, y: 0, width: 2448, height: 2048 })
   store.setRoiFrameSize({ width: 1600, height: 1200 })
@@ -245,27 +260,38 @@ test('ROI store clamps drafts, exits edit when preview stops and persists per ca
   assert.equal(store.roiEditing, false)
   assert.deepEqual(store.roiDraft, { x: 0, y: 0, width: 1600, height: 1200 })
 
-  // Center, Save ROI and toggle persist for the camera and restore on reconnect.
+  // Center + requestSaveRoi posts to /api/camera/roi and applies the confirmed profile.
   store.setRoiPreviewActive(true)
   store.setRoiEditing(true)
   store.setRoiDraft({ x: 0, y: 0, width: 400, height: 300 })
   store.centerRoi()
   assert.deepEqual(store.roiDraft, { x: 600, y: 450, width: 400, height: 300 })
-  store.saveRoi()
+  const toggled = await store.requestSaveRoi({ enabled: true, rect: store.roiRect, exitEditing: false })
+  assert.equal(toggled.ok, true)
+  assert.equal(store.roiEditing, true)
+  const saved = await store.requestSaveRoi({ enabled: true, rect: store.roiDraft, exitEditing: true })
+  assert.equal(saved.ok, true)
   assert.equal(store.roiEditing, false)
   assert.deepEqual(store.roiRect, { x: 600, y: 450, width: 400, height: 300 })
-  store.setRoiEnabled(true)
+  assert.equal(store.roiEnabled, true)
+  assert.equal(calls.length, 2)
+  assert.equal(calls[1].path, '/api/camera/roi')
+  assert.equal(calls[1].method, 'POST')
 
-  // A temporary smaller frame clamps the active ROI without overwriting localStorage.
+  // Reloading from backend clamps into a smaller frame without mutating the saved DB record.
   store.resetRoiForCamera(null)
   assert.equal(store.roiRect, null)
   assert.equal(store.roiEnabled, false)
 
-  store.resetRoiForCamera('cam-a')
+  store.resetRoiForCamera('cam-a', connId)
+  const loaded = await store.requestLoadRoi('cam-a', connId)
+  assert.equal(loaded.ok, true)
+  const duplicateLoad = await store.requestLoadRoi('cam-a', connId)
+  assert.equal(duplicateLoad.cached, true)
+  assert.equal(calls.length, 3)
   assert.equal(store.roiEnabled, true)
   store.setRoiFrameSize({ width: 800, height: 600 })
   assert.deepEqual(store.roiRect, { x: 400, y: 300, width: 400, height: 300 })
-  assert.deepEqual(JSON.parse(storage.get('hik-roi:cam-a')), { rect: [600, 450, 400, 300], enabled: true })
 
   store.setRoiPreviewActive(true)
   store.setRoiEditing(true)
@@ -273,38 +299,100 @@ test('ROI store clamps drafts, exits edit when preview stops and persists per ca
   assert.deepEqual(store.roiDraft, { x: 0, y: 0, width: 800, height: 600 })
 })
 
-test('shared ROI composable hydrates the active camera when Detect mounts first', async t => {
-  const storage = new Map([
-    ['hik-roi:cam-detect', JSON.stringify({ rect: [120, 80, 640, 480], enabled: true })],
-  ])
-  const previousStorage = globalThis.localStorage
-  globalThis.localStorage = {
-    getItem: key => storage.get(key) ?? null,
-    setItem: (key, value) => storage.set(key, String(value)),
+test('shared ROI composable loads from API, locks during Live Detect and syncs via Socket.IO', async t => {
+  const connId = 'c'.repeat(32)
+  const previousFetch = globalThis.fetch
+  const calls = []
+  globalThis.fetch = async (path, options) => {
+    calls.push({ path, method: options?.method ?? 'GET' })
+    return {
+      ok: true,
+      status: 200,
+      json: async () => ({
+        device_id: 'cam-detect',
+        connection_id: connId,
+        enabled: true,
+        rect: { x: 120, y: 80, width: 640, height: 480 },
+        frame_width: 1600,
+        frame_height: 1200,
+      }),
+    }
   }
   const pinia = setActivePinia(createPinia())
   const scope = effectScope()
+  const socket = new EventEmitter()
   t.after(() => {
     scope.stop()
     disposePinia(pinia)
-    globalThis.localStorage = previousStorage
+    globalThis.fetch = previousFetch
   })
 
   const cameras = useCameraStore()
+  const detect = useDetectStore()
   const stream = useStreamStore()
+  const stopListening = listenForCameraEvents(
+    socket, cameras.applyDevices, cameras.applyConnectionStatus,
+    cameras.clearConnectionStatus, cameras.applyAutoExposureStatus,
+    cameras.applyRecordingStatus, stream.applyRoiProfile,
+  )
+  t.after(stopListening)
+
   cameras.applyConnectionStatus({
     connected: true,
     device_id: 'cam-detect',
-    connection_id: 'c'.repeat(32),
+    connection_id: connId,
     streaming: true,
   })
   const roi = scope.run(() => useRoi({ syncSession: true }))
   await nextTick()
+  await new Promise(resolve => setTimeout(resolve, 0))
 
   assert.equal(stream.roiCameraKey, 'cam-detect')
+  assert.equal(calls.length, 1)
+  assert.match(calls[0].path, /^\/api\/camera\/roi\?/)
   assert.equal(roi.enabled.value, true)
   stream.setRoiFrameSize({ width: 1600, height: 1200 })
+  stream.setRoiPreviewActive(true)
   assert.deepEqual(roi.rect.value, { x: 120, y: 80, width: 640, height: 480 })
+
+  // Entering Live Detect automatically exits Edit mode and locks ROI changes.
+  roi.toggleEditing()
+  assert.equal(roi.editing.value, true)
+  detect.syncCameraSession('cam-detect', connId)
+  detect.applyStatus({
+    state: 'running',
+    running: true,
+    deviceId: 'cam-detect',
+    connectionId: connId,
+    streamEpoch: 1,
+    runId: 'live_abc',
+    roi: { x: 120, y: 80, width: 640, height: 480 },
+    inputFps: 30,
+    processingFps: 30,
+    processedFrames: 1,
+    skippedFrames: 0,
+    lastElapsedMs: 0.5,
+    frameIndex: 1,
+    error: null,
+  })
+  await nextTick()
+  assert.equal(roi.locked.value, true)
+  assert.equal(roi.editing.value, false)
+  assert.equal(roi.canEdit.value, false)
+  const blocked = await roi.setEnabled(false)
+  assert.ok(blocked.error)
+
+  // Socket.IO camera-roi updates the open session live.
+  socket.emit('camera-roi', {
+    device_id: 'cam-detect',
+    connection_id: connId,
+    enabled: false,
+    rect: { x: 200, y: 100, width: 500, height: 400 },
+    frame_width: 1600,
+    frame_height: 1200,
+  })
+  assert.equal(roi.enabled.value, false)
+  assert.deepEqual(roi.rect.value, { x: 200, y: 100, width: 500, height: 400 })
 })
 
 test('camera store synchronizes MP4 recording, locks UserSet save and discards temp files', async t => {

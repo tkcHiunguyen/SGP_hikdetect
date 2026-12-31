@@ -3,9 +3,9 @@ from fastapi import APIRouter
 from .controller import (
     connect_camera_device, discard_camera_recording, disconnect_camera_device, download_camera_recording,
     get_camera_auto_exposure, get_camera_connection_status, get_camera_image_quality, get_camera_recording,
-    reboot_camera_device, save_camera_user_set, scan_camera_devices, set_camera_auto_exposure,
+    get_camera_roi, reboot_camera_device, save_camera_user_set, scan_camera_devices, set_camera_auto_exposure,
     start_camera_recording, start_camera_stream, stop_camera_recording, stop_camera_stream,
-    stream_camera_frames, update_camera_image_quality,
+    stream_camera_frames, update_camera_image_quality, update_camera_roi,
 )
 from .schemas import CameraConnectionStatus, ConnectDeviceResponse
 
@@ -56,6 +56,25 @@ camera_router.post(
         503: {"description": "Auto Exposure could not be configured"},
     },
 )(set_camera_auto_exposure)
+camera_router.get(
+    "/roi",
+    operation_id="get_camera_roi",
+    summary="Read persisted ROI profile for the active camera connection",
+    responses={
+        409: {"description": "The requested camera connection is no longer active"},
+        503: {"description": "Camera ROI unavailable"},
+    },
+)(get_camera_roi)
+camera_router.post(
+    "/roi",
+    operation_id="update_camera_roi",
+    summary="Persist ROI profile for the active camera connection",
+    responses={
+        409: {"description": "Camera session changed or Live Detect is running"},
+        422: {"description": "ROI rectangle is outside the frame dimensions"},
+        503: {"description": "Database unavailable"},
+    },
+)(update_camera_roi)
 camera_router.post(
     "/connect-device",
     operation_id="connect_camera_device",

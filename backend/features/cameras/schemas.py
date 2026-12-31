@@ -142,3 +142,33 @@ class RecordingStatusResponse(BaseModel):
 class DiscardRecordingResponse(BaseModel):
     discarded: bool
     recording_id: RecordingId
+
+
+class CameraRoiRect(BaseModel, extra="forbid"):
+    x: int = Field(strict=True, ge=0, le=65535)
+    y: int = Field(strict=True, ge=0, le=65535)
+    width: int = Field(strict=True, ge=8, le=65535)
+    height: int = Field(strict=True, ge=8, le=65535)
+
+
+class CameraRoiResponse(BaseModel):
+    device_id: DeviceId
+    connection_id: ConnectionId
+    enabled: bool = False
+    rect: CameraRoiRect | None = None
+    frame_width: int | None = Field(default=None, ge=1)
+    frame_height: int | None = Field(default=None, ge=1)
+
+
+class CameraRoiUpdateRequest(DeviceRequest):
+    connection_id: ConnectionId
+    enabled: bool = Field(strict=True)
+    rect: CameraRoiRect
+    frame_width: int = Field(strict=True, ge=8, le=65535)
+    frame_height: int = Field(strict=True, ge=8, le=65535)
+
+    @model_validator(mode="after")
+    def validate_bounds(self) -> "CameraRoiUpdateRequest":
+        if self.rect.x + self.rect.width > self.frame_width or self.rect.y + self.rect.height > self.frame_height:
+            raise ValueError("ROI rectangle must fit within the frame dimensions.")
+        return self

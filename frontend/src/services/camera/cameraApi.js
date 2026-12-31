@@ -320,3 +320,60 @@ export async function setCameraStreaming(deviceId, enabled) {
   }
   return result
 }
+
+function readRoiRect(rect) {
+  if (rect === null || rect === undefined) return null
+  const { x, y, width, height } = rect
+  if (![x, y, width, height].every(Number.isInteger) || x < 0 || y < 0 || width < 8 || height < 8) {
+    throw new SyntaxError('Invalid camera ROI rectangle')
+  }
+  return { x, y, width, height }
+}
+
+function readCameraRoiResponse(data, deviceId, connectionId) {
+  if (data?.device_id !== deviceId || data.connection_id !== connectionId || typeof data.enabled !== 'boolean') {
+    throw new SyntaxError('Invalid camera ROI session')
+  }
+  const rect = readRoiRect(data.rect)
+  const frameWidth = data.frame_width ?? null
+  const frameHeight = data.frame_height ?? null
+  if ((frameWidth !== null && (!Number.isInteger(frameWidth) || frameWidth < 1))
+    || (frameHeight !== null && (!Number.isInteger(frameHeight) || frameHeight < 1))) {
+    throw new SyntaxError('Invalid camera ROI frame size')
+  }
+  return { deviceId, connectionId, enabled: data.enabled, rect, frameWidth, frameHeight }
+}
+
+export function readCameraRoiEvent(data) {
+  if (!isDeviceId(data?.device_id) || !isConnectionId(data?.connection_id)) {
+    throw new SyntaxError('Invalid camera ROI event')
+  }
+  return readCameraRoiResponse(data, data.device_id, data.connection_id)
+}
+
+export async function getCameraRoi(deviceId, connectionId, signal) {
+  if (!isDeviceId(deviceId) || !isConnectionId(connectionId)) throw new SyntaxError('Invalid camera session')
+  const query = new URLSearchParams({ device_id: deviceId, connection_id: connectionId })
+  const timeout = AbortSignal.timeout(REQUEST_TIMEOUT_SECONDS * 1000)
+  const data = await getJson('/api/camera/roi?' + query, signal ? AbortSignal.any([signal, timeout]) : timeout)
+  return readCameraRoiResponse(data, deviceId, connectionId)
+}
+
+export async function saveCameraRoi({ deviceId, connectionId, enabled, rect, frameWidth, frameHeight }, signal) {
+  if (!isDeviceId(deviceId) || !isConnectionId(connectionId) || typeof enabled !== 'boolean'
+    || !Number.isInteger(frameWidth) || frameWidth < 8 || !Number.isInteger(frameHeight) || frameHeight < 8) {
+    throw new SyntaxError('Invalid camera ROI update')
+  }
+  const cleanRect = readRoiRect(rect)
+  if (!cleanRect) throw new SyntaxError('Invalid camera ROI rectangle')
+  const timeout = AbortSignal.timeout(REQUEST_TIMEOUT_SECONDS * 1000)
+  const data = await postJson('/api/camera/roi', {
+    device_id: deviceId,
+    connection_id: connectionId,
+    enabled,
+    rect: cleanRect,
+    frame_width: frameWidth,
+    frame_height: frameHeight,
+  }, signal ? AbortSignal.any([signal, timeout]) : timeout)
+  return readCameraRoiResponse(data, deviceId, connectionId)
+}

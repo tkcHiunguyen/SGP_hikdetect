@@ -19,6 +19,7 @@ app.include_router(router)
 register_camera_socket_handlers(camera_service, camera_events)
 register_client_socket_handlers(client_service)
 register_detection_socket_handlers(detection_service, detection_events)
+camera_service.set_roi_lock_check(detection_service.is_live_running)
 app.mount("/socket.io", ASGIApp(socket_server, socketio_path="/"))
 
 

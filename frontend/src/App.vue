@@ -5,12 +5,14 @@ import { useToast } from '@/components/ui/useToast.js'
 import DesktopLayout from './layouts/DesktopLayout.vue'
 import { useCameraStore } from './stores/cameraStore.js'
 import { useDetectStore } from './stores/detectStore.js'
+import { useStreamStore } from './stores/streamStore.js'
 import { listenForCameraEvents } from './services/camera/cameraSocket.js'
 import { listenForDetectionEvents } from './services/detection/detectionSocket.js'
 import { socket } from './services/socket.js'
 
 const cameras = useCameraStore()
 const detect = useDetectStore()
+const stream = useStreamStore()
 const toast = useToast()
 let hasConnectedSocket = false
 let socketDropped = false
@@ -58,6 +60,7 @@ const stopListening = listenForCameraEvents(
   handleSocketDisconnect,
   cameras.applyAutoExposureStatus,
   cameras.applyRecordingStatus,
+  stream.applyRoiProfile,
 )
 const stopListeningDetection = listenForDetectionEvents(socket, {
   onState: detect.applyStatus,

@@ -1,16 +1,16 @@
 import asyncio
 
-from fastapi import HTTPException, Response, WebSocket, WebSocketDisconnect
+from fastapi import HTTPException, Request, Response, WebSocket, WebSocketDisconnect
 from fastapi.responses import FileResponse
 from starlette.background import BackgroundTask
 
 from ...exceptions import AppError
 from .errors import CameraConflictError, CameraNotFoundError, CameraParameterError, RebootCleanupError
 from .schemas import (
-    AutoExposureRequest, AutoExposureStatusResponse, CameraConnectionStatus, CameraSummary, ConnectDeviceRequest,
-    ConnectDeviceResponse, ConnectionId, DeviceId, DeviceRequest, DiscardRecordingResponse, ImageQualityResponse,
-    ImageQualityUpdateRequest, RebootDeviceRequest, RecordingId, RecordingRequest, RecordingStatusResponse,
-    UserSetSaveRequest, UserSetSaveResponse,
+    AutoExposureRequest, AutoExposureStatusResponse, CameraConnectionStatus, CameraRoiResponse,
+    CameraRoiUpdateRequest, CameraSummary, ConnectDeviceRequest, ConnectDeviceResponse, ConnectionId, DeviceId,
+    DeviceRequest, DiscardRecordingResponse, ImageQualityResponse, ImageQualityUpdateRequest, RebootDeviceRequest,
+    RecordingId, RecordingRequest, RecordingStatusResponse, UserSetSaveRequest, UserSetSaveResponse,
 )
 from .service import camera_service
 
@@ -82,6 +82,34 @@ async def set_camera_auto_exposure(request: AutoExposureRequest, response: Respo
         raise HTTPException(status_code=409, detail=str(exc)) from exc
     except (OSError, RuntimeError) as exc:
         raise HTTPException(status_code=503, detail="Auto Exposure could not be configured.") from exc
+
+
+async def get_camera_roi(
+    device_id: DeviceId, connection_id: ConnectionId, response: Response,
+) -> CameraRoiResponse:
+    """Read the persisted ROI profile for the active camera session."""
+    response.headers["Cache-Control"] = "no-store"
+    try:
+        return await camera_service.get_roi(device_id, connection_id)
+    except CameraConflictError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    except (OSError, RuntimeError) as exc:
+        raise HTTPException(status_code=503, detail="Camera ROI unavailable.") from exc
+
+
+async def update_camera_roi(
+    payload: CameraRoiUpdateRequest, request: Request, response: Response,
+) -> CameraRoiResponse:
+    """Persist and broadcast the ROI profile for the active camera session."""
+    response.headers["Cache-Control"] = "no-store"
+    try:
+        return await camera_service.save_roi(payload, client_uid=request.headers.get("x-client-id"))
+    except CameraConflictError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    except CameraParameterError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    except (OSError, RuntimeError) as exc:
+        raise HTTPException(status_code=503, detail=str(exc) or "Camera ROI could not be saved.") from exc
 
 
 async def connect_camera_device(request: ConnectDeviceRequest) -> ConnectDeviceResponse:
