@@ -1,7 +1,11 @@
 import { computed, ref } from 'vue'
 import { defineStore } from 'pinia'
 import {
+  applyPaperReference as apiApplyPaperReference,
+  capturePaperSnapshot as apiCapturePaperSnapshot,
+  clearPaperReference as apiClearPaperReference,
   getDetectionStatus,
+  getPaperReference as apiGetPaperReference,
   startDetection,
   stopDetection,
 } from '../services/detection/detectionApi.js'
@@ -43,6 +47,12 @@ export const useDetectStore = defineStore('detect', () => {
   const lastError = ref(null)
   let toggleCooldownUntilMs = 0
 
+  // Session-guarded persisted clean paper reference metadata.
+  const paperSample = ref(null)
+  const paperSampleLoaded = ref(false)
+  const paperSampleLoading = ref(false)
+  const paperSampleBusy = ref(false)
+
   const isRunning = computed(() => status.value.running === true)
   const isBusy = computed(() => actionPending.value !== null)
 
@@ -50,7 +60,7 @@ export const useDetectStore = defineStore('detect', () => {
     return Math.max(0, toggleCooldownUntilMs - performance.now())
   }
 
-  // Reset live state when the active camera session changes.
+  // Reset live state and clean paper reference cache when the active camera session changes.
   function syncCameraSession(deviceId, connectionId) {
     if (activeCameraId.value === deviceId && activeConnectionId.value === connectionId) return
     activeCameraId.value = deviceId ?? null
@@ -58,6 +68,10 @@ export const useDetectStore = defineStore('detect', () => {
     sessionRevision.value += 1
     toggleCooldownUntilMs = 0
     lastError.value = null
+    paperSample.value = null
+    paperSampleLoaded.value = false
+    paperSampleLoading.value = false
+    paperSampleBusy.value = false
     if (
       !deviceId
       || (status.value.deviceId && status.value.deviceId !== deviceId)
@@ -80,6 +94,13 @@ export const useDetectStore = defineStore('detect', () => {
     else if (nextStatus.running) lastError.value = null
   }
 
+  function applyPaperReference(payload) {
+    if (!payload || payload.deviceId !== activeCameraId.value) return
+    if (activeConnectionId.value && payload.connectionId !== activeConnectionId.value) return
+    paperSample.value = payload.sample ?? null
+    paperSampleLoaded.value = true
+  }
+
   function applyError(message) {
     lastError.value = message
   }
@@ -88,6 +109,10 @@ export const useDetectStore = defineStore('detect', () => {
     status.value = { ...IDLE_STATUS }
     lastError.value = null
     toggleCooldownUntilMs = 0
+    paperSample.value = null
+    paperSampleLoaded.value = false
+    paperSampleLoading.value = false
+    paperSampleBusy.value = false
   }
 
   async function requestLoadInitial() {
@@ -100,6 +125,98 @@ export const useDetectStore = defineStore('detect', () => {
       const message = errorDetail(error, 'Could not load detection state.')
       console.log('[Detection] Initial load failed', error.message, error.body ?? error)
       return { error: message }
+    }
+  }
+
+  async function requestLoadPaperReference(deviceId = activeCameraId.value, connectionId = activeConnectionId.value) {
+    if (!deviceId || !connectionId) return { skipped: true }
+    if (
+      deviceId === activeCameraId.value
+      && connectionId === activeConnectionId.value
+      && (paperSampleLoaded.value || paperSampleLoading.value)
+    ) {
+      return { cached: true }
+    }
+    const rev = sessionRevision.value
+    paperSampleLoading.value = true
+    try {
+      const payload = await apiGetPaperReference(deviceId, connectionId)
+      if (rev === sessionRevision.value) applyPaperReference(payload)
+      return { ok: true, sample: payload.sample }
+    } catch (error) {
+      const message = errorDetail(error, 'Could not load clean paper sample.')
+      console.log('[PaperSample] Load failed', error.message, error.body ?? error)
+      return { error: message }
+    } finally {
+      if (rev === sessionRevision.value) paperSampleLoading.value = false
+    }
+  }
+
+  async function requestCapturePaperSnapshot({ fresh = false } = {}) {
+    if (!activeCameraId.value || !activeConnectionId.value) {
+      return { error: 'Connect a camera before capturing a clean paper sample.' }
+    }
+    const rev = sessionRevision.value
+    try {
+      const snapshot = await apiCapturePaperSnapshot({
+        deviceId: activeCameraId.value,
+        connectionId: activeConnectionId.value,
+        fresh,
+      })
+      if (rev !== sessionRevision.value) return { stale: true }
+      return { ok: true, snapshot }
+    } catch (error) {
+      const message = errorDetail(error, 'Could not acquire camera frame.')
+      console.log('[PaperSample] Snapshot failed', error.message, error.body ?? error)
+      return { error: message, status: error?.status }
+    }
+  }
+
+  async function requestApplyPaperReference({ snapshotId, crop }) {
+    if (paperSampleBusy.value) return { busy: true }
+    if (!activeCameraId.value || !activeConnectionId.value) {
+      return { error: 'Connect a camera before saving a clean paper sample.' }
+    }
+    const rev = sessionRevision.value
+    paperSampleBusy.value = true
+    try {
+      const payload = await apiApplyPaperReference({
+        deviceId: activeCameraId.value,
+        connectionId: activeConnectionId.value,
+        snapshotId,
+        crop,
+      })
+      if (rev === sessionRevision.value) applyPaperReference(payload)
+      return { ok: true, sample: payload.sample }
+    } catch (error) {
+      const message = errorDetail(error, 'Could not save clean paper sample.')
+      console.log('[PaperSample] Apply failed', error.message, error.body ?? error)
+      return { error: message, status: error?.status }
+    } finally {
+      if (rev === sessionRevision.value) paperSampleBusy.value = false
+    }
+  }
+
+  async function requestClearPaperReference() {
+    if (paperSampleBusy.value) return { busy: true }
+    if (!activeCameraId.value || !activeConnectionId.value) {
+      return { error: 'Connect a camera before clearing the clean paper sample.' }
+    }
+    const rev = sessionRevision.value
+    paperSampleBusy.value = true
+    try {
+      const payload = await apiClearPaperReference({
+        deviceId: activeCameraId.value,
+        connectionId: activeConnectionId.value,
+      })
+      if (rev === sessionRevision.value) applyPaperReference(payload)
+      return { ok: true }
+    } catch (error) {
+      const message = errorDetail(error, 'Could not clear clean paper sample.')
+      console.log('[PaperSample] Clear failed', error.message, error.body ?? error)
+      return { error: message, status: error?.status }
+    } finally {
+      if (rev === sessionRevision.value) paperSampleBusy.value = false
     }
   }
 
@@ -157,11 +274,20 @@ export const useDetectStore = defineStore('detect', () => {
     lastError,
     isRunning,
     isBusy,
+    paperSample,
+    paperSampleLoaded,
+    paperSampleLoading,
+    paperSampleBusy,
     syncCameraSession,
     applyStatus,
+    applyPaperReference,
     applyError,
     clearRuntimeOnDisconnect,
     requestLoadInitial,
+    requestLoadPaperReference,
+    requestCapturePaperSnapshot,
+    requestApplyPaperReference,
+    requestClearPaperReference,
     requestStartLive,
     requestStopLive,
   }

@@ -23,6 +23,7 @@ from .stream_runtime import Frame, StreamRuntime
 
 logger = logging.getLogger("uvicorn.hik")
 IMAGE_BUFFER_TIMEOUT_MS = 150
+SINGLE_FRAME_TIMEOUT_SECONDS = 2.0
 METRICS_INTERVAL_SECONDS = 1
 _PACKET_DIR = Path(__file__).resolve().parents[3] / "storage" / "gige"
 
@@ -677,6 +678,52 @@ def set_streaming(device_id: str, enabled: bool) -> CameraConnectionStatus:
         else:
             _start_stream_locked(active)
         return active.status()
+
+
+def grab_single_frame(
+    device_id: str,
+    connection_id: str,
+    *,
+    timeout_seconds: float = SINGLE_FRAME_TIMEOUT_SECONDS,
+) -> Frame:
+    """Acquire one raw frame from an idle connected camera without starting a stream session."""
+    global _grabbing
+    with _sdk_lock:
+        active = _confirmed_camera(device_id, connection_id)
+        stream = current_stream()
+        if stream is not None and stream.device_id == device_id:
+            latest = stream.latest_frame()
+            if latest is not None:
+                return latest
+            raise TimeoutError("Waiting for the first camera frame.")
+        _stop_grabbing_locked(active)
+        sdk = _get_sdk()
+        _check(active.camera.MV_CC_SetGrabStrategy(sdk.MV_GrabStrategy_LatestImagesOnly), "MV_CC_SetGrabStrategy")
+        active.use_stream_packet_size()
+        metrics = _CameraMetrics()
+        deadline = time.monotonic() + max(0.2, timeout_seconds)
+        primary_error: BaseException | None = None
+        try:
+            _check(active.camera.MV_CC_StartGrabbing(), "MV_CC_StartGrabbing")
+            _grabbing = True
+            while time.monotonic() < deadline:
+                frame = _read_latest(active.camera, sdk, metrics)
+                if frame is not None:
+                    return frame
+            raise TimeoutError("Timed out waiting for a camera frame.")
+        except BaseException as exc:
+            primary_error = exc
+            raise
+        finally:
+            try:
+                _stop_grabbing_locked(active)
+            except Exception as cleanup_error:
+                if not active.camera.MV_CC_IsDeviceConnected():
+                    _grabbing = False
+                if primary_error is not None:
+                    logger.warning("Single-frame grab cleanup failed after error (%s).", cleanup_error)
+                else:
+                    raise
 
 
 def save_user_set(request: UserSetSaveRequest) -> UserSetSaveResponse:

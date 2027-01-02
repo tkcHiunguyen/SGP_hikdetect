@@ -6,12 +6,13 @@ import asyncio
 import logging
 
 from ...socket import register_connect_hook, socket_server
-from .schemas import DetectionStatusResponse
+from .schemas import DetectionStatusResponse, PaperReferenceResponse
 
 logger = logging.getLogger("uvicorn.hik")
 
 DETECTION_STATE_EVENT = "detection-state"
 DETECTION_ERROR_EVENT = "detection-error"
+DETECTION_PAPER_REFERENCE_EVENT = "detection-paper-reference"
 
 
 class DetectionEventPublisher:
@@ -49,6 +50,14 @@ class DetectionEventPublisher:
                 {"message": message, "device_id": device_id, "connection_id": connection_id},
                 None,
             )
+
+    async def publish_paper_reference(
+        self,
+        payload: PaperReferenceResponse,
+        sid: str | None = None,
+    ) -> None:
+        async with self._lock:
+            await self._emit(DETECTION_PAPER_REFERENCE_EVENT, payload.model_dump(), sid)
 
     async def replay(self, sid: str, state: DetectionStatusResponse) -> None:
         async with self._lock:

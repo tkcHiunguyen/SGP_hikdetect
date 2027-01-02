@@ -1,12 +1,14 @@
 """Request and response schemas for the detection feature."""
 
-from typing import Literal
+from typing import Annotated, Literal
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, StringConstraints
 
 from ..cameras.schemas import ConnectionId, DeviceId
 
 DetectorState = Literal["idle", "running", "error"]
+PaperImageKind = Literal["context", "preview"]
+SnapshotId = Annotated[str, StringConstraints(pattern=r"^[0-9a-f]{32}$")]
 
 
 class RoiRect(BaseModel):
@@ -37,6 +39,45 @@ class StopDetectionRequest(BaseModel):
 
     device_id: DeviceId | None = None
     connection_id: ConnectionId | None = None
+
+
+class PaperSnapshotRequest(DetectionSessionRequest):
+    fresh: bool = False
+
+
+class PaperSnapshotResponse(BaseModel):
+    snapshot_id: SnapshotId
+    device_id: str
+    connection_id: str
+    width: int
+    height: int
+    frame_index: int
+    captured_at_unix_ms: int
+    image_url: str
+
+
+class PaperReferenceApplyRequest(DetectionSessionRequest):
+    snapshot_id: SnapshotId
+    crop: RoiRect
+
+
+class PaperReferenceData(BaseModel):
+    source_width: int
+    source_height: int
+    frame_index: int
+    captured_at_unix_ms: int
+    crop: RoiRect
+    level: float
+    sigma: float
+    preview_url: str
+    context_url: str
+    version: int
+
+
+class PaperReferenceResponse(BaseModel):
+    device_id: str
+    connection_id: str
+    sample: PaperReferenceData | None = None
 
 
 class DetectionStatusResponse(BaseModel):

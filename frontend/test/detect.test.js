@@ -420,3 +420,116 @@ test('useDetectionPreview switches smoothly between camera and detection WebSock
   assert.equal(preview.streamMode.value, null)
   assert.equal(preview.hasFrame.value, false)
 })
+
+test('detect store loads, captures, applies, clears and syncs real clean paper samples', async t => {
+  const pinia = createPinia()
+  setActivePinia(pinia)
+  const requests = []
+  let nextResponse = null
+  const previousFetch = globalThis.fetch
+  globalThis.fetch = async (path, options) => {
+    requests.push({
+      path,
+      method: options?.method ?? 'GET',
+      body: options?.body ? JSON.parse(options.body) : null,
+    })
+    const res = nextResponse
+    return {
+      ok: res.ok,
+      status: res.status,
+      json: async () => res.body,
+    }
+  }
+  t.after(() => {
+    globalThis.fetch = previousFetch
+    disposePinia(pinia)
+  })
+
+  const store = useDetectStore()
+  store.syncCameraSession('cam-1', CONN_A)
+
+  const socket = new EventEmitter()
+  const stop = listenForDetectionEvents(socket, {
+    onState: store.applyStatus,
+    onPaperReference: store.applyPaperReference,
+    onError: store.applyError,
+    onDisconnect: store.clearRuntimeOnDisconnect,
+  })
+  t.after(stop)
+
+  // 1. Capture snapshot sends fresh flag to backend.
+  nextResponse = {
+    ok: true,
+    status: 200,
+    body: {
+      snapshot_id: 'f'.repeat(32),
+      device_id: 'cam-1',
+      connection_id: CONN_A,
+      width: 1600,
+      height: 1200,
+      frame_index: 88,
+      captured_at_unix_ms: 1700000000000,
+      image_url: `/api/detection/paper-reference/snapshots/${'f'.repeat(32)}`,
+    },
+  }
+  const snapRes = await store.requestCapturePaperSnapshot({ fresh: true })
+  assert.equal(snapRes.ok, true)
+  assert.equal(snapRes.snapshot.frameIndex, 88)
+  assert.equal(requests[0].path, '/api/detection/paper-reference/snapshot')
+  assert.deepEqual(requests[0].body, { device_id: 'cam-1', connection_id: CONN_A, fresh: true })
+
+  // 2. Apply sample saves crop and updates store paperSample.
+  nextResponse = {
+    ok: true,
+    status: 200,
+    body: {
+      device_id: 'cam-1',
+      connection_id: CONN_A,
+      sample: {
+        source_width: 1600,
+        source_height: 1200,
+        frame_index: 88,
+        captured_at_unix_ms: 1700000000000,
+        crop: { x: 10, y: 20, width: 200, height: 120 },
+        level: 194.5,
+        sigma: 2.97,
+        preview_url: '/api/detection/paper-reference/image?kind=preview&v=1',
+        context_url: '/api/detection/paper-reference/image?kind=context&v=1',
+        version: 1,
+      },
+    },
+  }
+  const applyRes = await store.requestApplyPaperReference({
+    snapshotId: 'f'.repeat(32),
+    crop: { x: 10, y: 20, width: 200, height: 120 },
+  })
+  assert.equal(applyRes.ok, true)
+  assert.equal(store.paperSample.level, 194.5)
+  assert.equal(store.paperSample.sigma, 2.97)
+  assert.equal(store.paperSample.frameIndex, 88)
+
+  // 3. Socket broadcast from stale connection is ignored; matching connection clears sample.
+  socket.emit('detection-paper-reference', {
+    device_id: 'cam-1',
+    connection_id: CONN_B,
+    sample: null,
+  })
+  assert.equal(store.paperSample.level, 194.5)
+
+  socket.emit('detection-paper-reference', {
+    device_id: 'cam-1',
+    connection_id: CONN_A,
+    sample: null,
+  })
+  assert.equal(store.paperSample, null)
+
+  // 4. Clear endpoint resets persisted sample cleanly.
+  nextResponse = {
+    ok: true,
+    status: 200,
+    body: { device_id: 'cam-1', connection_id: CONN_A, sample: null },
+  }
+  const clearRes = await store.requestClearPaperReference()
+  assert.equal(clearRes.ok, true)
+  assert.equal(requests[2].method, 'DELETE')
+})

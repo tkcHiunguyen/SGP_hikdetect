@@ -4,10 +4,22 @@ from __future__ import annotations
 
 import asyncio
 
-from fastapi import HTTPException, Response, WebSocket, WebSocketDisconnect
+from fastapi import HTTPException, Request, Response, WebSocket, WebSocketDisconnect
+from fastapi.responses import FileResponse
 
+from ..cameras.schemas import ConnectionId, DeviceId
 from .errors import DetectionConflictError, DetectionParameterError
-from .schemas import DetectionStatusResponse, StartDetectionRequest, StopDetectionRequest
+from .schemas import (
+    DetectionStatusResponse,
+    PaperImageKind,
+    PaperReferenceApplyRequest,
+    PaperReferenceResponse,
+    PaperSnapshotRequest,
+    PaperSnapshotResponse,
+    SnapshotId,
+    StartDetectionRequest,
+    StopDetectionRequest,
+)
 from .service import detection_service
 
 WEBSOCKET_RECEIVE_TIMEOUT_SECONDS = 1.0
@@ -54,6 +66,106 @@ async def stop_live_detection(
         raise HTTPException(status_code=409, detail=str(exc)) from exc
     except (OSError, RuntimeError) as exc:
         raise HTTPException(status_code=503, detail=str(exc)) from exc
+
+
+async def get_paper_reference(
+    device_id: DeviceId,
+    connection_id: ConnectionId,
+    response: Response,
+) -> PaperReferenceResponse:
+    """Read the persisted clean paper reference for the active camera session."""
+    response.headers["Cache-Control"] = "no-store"
+    try:
+        return await detection_service.get_paper_reference(device_id, connection_id)
+    except DetectionConflictError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    except (OSError, RuntimeError) as exc:
+        raise HTTPException(status_code=503, detail=str(exc) or "Clean paper sample unavailable.") from exc
+
+
+async def capture_paper_snapshot(
+    payload: PaperSnapshotRequest,
+    response: Response,
+) -> PaperSnapshotResponse:
+    """Acquire one raw camera frame for clean paper ROI selection."""
+    response.headers["Cache-Control"] = "no-store"
+    try:
+        return await detection_service.capture_paper_snapshot(
+            payload.device_id,
+            payload.connection_id,
+            fresh=payload.fresh,
+        )
+    except DetectionConflictError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    except DetectionParameterError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    except (OSError, RuntimeError) as exc:
+        raise HTTPException(status_code=503, detail=str(exc) or "Could not acquire camera frame.") from exc
+
+
+async def get_paper_snapshot_image(snapshot_id: SnapshotId) -> Response:
+    """Serve a temporary captured snapshot PNG for interactive ROI drawing."""
+    png_bytes = detection_service.get_paper_snapshot_png(snapshot_id)
+    if png_bytes is None:
+        raise HTTPException(status_code=404, detail="Captured snapshot is no longer available.")
+    return Response(content=png_bytes, media_type="image/png", headers={"Cache-Control": "no-store"})
+
+
+async def apply_paper_reference(
+    payload: PaperReferenceApplyRequest,
+    request: Request,
+    response: Response,
+) -> PaperReferenceResponse:
+    """Compute raw clean-paper stats from a snapshot crop and persist them."""
+    response.headers["Cache-Control"] = "no-store"
+    try:
+        return await detection_service.apply_paper_reference(
+            payload,
+            client_uid=request.headers.get("x-client-id"),
+        )
+    except DetectionConflictError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    except DetectionParameterError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    except (OSError, RuntimeError) as exc:
+        raise HTTPException(status_code=503, detail=str(exc) or "Could not save clean paper sample.") from exc
+
+
+async def clear_paper_reference(
+    device_id: DeviceId,
+    connection_id: ConnectionId,
+    request: Request,
+    response: Response,
+) -> PaperReferenceResponse:
+    """Delete the persisted clean paper reference for the active camera session."""
+    response.headers["Cache-Control"] = "no-store"
+    try:
+        return await detection_service.clear_paper_reference(
+            device_id,
+            connection_id,
+            client_uid=request.headers.get("x-client-id"),
+        )
+    except DetectionConflictError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    except (OSError, RuntimeError) as exc:
+        raise HTTPException(status_code=503, detail=str(exc) or "Could not clear clean paper sample.") from exc
+
+
+async def get_paper_reference_image(
+    device_id: DeviceId,
+    connection_id: ConnectionId,
+    kind: PaperImageKind = "context",
+) -> FileResponse:
+    """Serve the persisted preview or context PNG for the active camera session."""
+    try:
+        path = await detection_service.get_paper_reference_image(device_id, connection_id, kind)
+    except DetectionConflictError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    except (OSError, RuntimeError) as exc:
+        raise HTTPException(status_code=503, detail=str(exc) or "Clean paper image unavailable.") from exc
+    if path is None:
+        raise HTTPException(status_code=404, detail="Clean paper sample image not found.")
+    return FileResponse(path, media_type="image/png", headers={"Cache-Control": "no-store"})
 
 
 async def stream_detection_frames(websocket: WebSocket) -> None:

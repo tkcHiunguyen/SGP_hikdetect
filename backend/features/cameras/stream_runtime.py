@@ -47,6 +47,10 @@ class StreamRuntime:
         with self._ready:
             return self._latest if self.running else None
 
+    def current_revision(self) -> int:
+        with self._ready:
+            return self._revision
+
     def add_frame_sink(self, name: str, sink: Callable[[Frame], None]) -> None:
         with self._sink_lock:
             self._frame_sinks[name] = sink

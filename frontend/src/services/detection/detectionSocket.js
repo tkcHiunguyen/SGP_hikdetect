@@ -1,12 +1,20 @@
-import { readDetectionStatus } from './detectionApi.js'
+import { readDetectionStatus, readPaperReferenceResponse } from './detectionApi.js'
 
-// Subscribe to backend detection state and error events.
+// Subscribe to backend detection state, paper reference and error events.
 export function listenForDetectionEvents(socket, handlers) {
   function receiveState(raw) {
     try {
       handlers.onState?.(readDetectionStatus(raw))
     } catch {
       console.log('[Socket.IO] detection-state received invalid data')
+    }
+  }
+
+  function receivePaperReference(raw) {
+    try {
+      handlers.onPaperReference?.(readPaperReferenceResponse(raw))
+    } catch {
+      console.log('[Socket.IO] detection-paper-reference received invalid data')
     }
   }
 
@@ -20,11 +28,13 @@ export function listenForDetectionEvents(socket, handlers) {
   }
 
   socket.on('detection-state', receiveState)
+  socket.on('detection-paper-reference', receivePaperReference)
   socket.on('detection-error', receiveError)
   socket.on('disconnect', handleDisconnect)
 
   return () => {
     socket.off('detection-state', receiveState)
+    socket.off('detection-paper-reference', receivePaperReference)
     socket.off('detection-error', receiveError)
     socket.off('disconnect', handleDisconnect)
   }

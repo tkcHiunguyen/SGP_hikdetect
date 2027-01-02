@@ -21,7 +21,7 @@ from .schemas import (
     CameraRoiUpdateRequest, CameraSummary, ConnectDeviceRequest, DiscardRecordingResponse, ImageQualityResponse,
     ImageQualityUpdateRequest, RecordingStatusResponse, UserSetSaveRequest, UserSetSaveResponse,
 )
-from .stream_runtime import StreamRuntime
+from .stream_runtime import Frame, StreamRuntime
 
 logger = logging.getLogger("uvicorn.hik")
 
@@ -73,6 +73,55 @@ class CameraService:
         # A preview reconnecting during Apply must wait for acquisition to resume.
         async with self._device_lock:
             return mvs.current_stream()
+
+    async def confirmed_camera_summary(self, device_id: str, connection_id: str) -> CameraSummary:
+        async with self._device_lock:
+            status = await asyncio.to_thread(mvs.connection_status)
+            if not status.connected or status.device_id != device_id or status.connection_id != connection_id:
+                raise CameraConflictError("The confirmed camera connection is no longer active.")
+            return self._resolve_camera_summary(device_id)
+
+    async def acquire_single_frame(
+        self,
+        device_id: str,
+        connection_id: str,
+        *,
+        fresh: bool = False,
+    ) -> tuple[CameraSummary, Frame]:
+        """Return one raw frame: reuse the active stream if running, or grab once from MVS."""
+        stream_wait: tuple[CameraSummary, StreamRuntime, int] | None = None
+        async with self._device_lock:
+            status = await asyncio.to_thread(mvs.connection_status)
+            if not status.connected or status.device_id != device_id or status.connection_id != connection_id:
+                raise CameraConflictError("The confirmed camera connection is no longer active.")
+            summary = self._resolve_camera_summary(device_id)
+            stream = mvs.current_stream()
+            if status.streaming and stream is not None and stream.running and stream.device_id == device_id:
+                if not fresh:
+                    latest = stream.latest_frame()
+                    if latest is not None:
+                        return summary, latest
+                after_rev = stream.current_revision() if fresh else 0
+                stream_wait = (summary, stream, after_rev)
+            else:
+                try:
+                    frame = await asyncio.to_thread(mvs.grab_single_frame, device_id, connection_id)
+                except (ValueError, TimeoutError) as exc:
+                    raise CameraConflictError(str(exc)) from exc
+                except (OSError, RuntimeError):
+                    await self._publish_after_error()
+                    raise
+                return summary, frame
+
+        summary, stream, after_rev = stream_wait
+        _, frame = await asyncio.to_thread(stream.wait_next, after_rev)
+        if frame is None:
+            if not stream.running:
+                raise CameraConflictError("Camera stream stopped while capturing a frame.")
+            raise CameraConflictError(
+                "Timed out waiting for a new camera frame." if fresh else "Waiting for the first camera frame."
+            )
+        return summary, frame
 
     async def _publish_connection(self, status: CameraConnectionStatus) -> CameraConnectionStatus:
         await self._events.publish_connection(status)
