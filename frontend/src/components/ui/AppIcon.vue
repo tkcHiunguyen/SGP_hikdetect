@@ -108,6 +108,41 @@ button:enabled:not([aria-disabled="true"]):is(:hover, :focus-visible) > span.app
     }
     &[data-motion="grid"]::after { content: ''; animation-name: guide; }
     &[data-motion="grid"]::before { animation-name: reveal; --crop: inset(0 0 58% 0); }
+    /* Sweep signal flow across diagram nodes and connectors. */
+    &[data-motion="flow"]::before { animation-name: flow-sweep; }
+    &[data-motion="flow"]::after { content: ''; opacity: 0; animation-name: flow-ghost; }
+    /* Keep the paper outline fixed while drawing the inner checkmark. */
+    &[data-motion="check"]::before {
+      clip-path: polygon(evenodd, 0 0, 100% 0, 100% 100%, 0 100%, 0 0, 31% 44%, 70% 44%, 70% 78%, 31% 78%, 31% 44%);
+    }
+    &[data-motion="check"]::after {
+      content: '';
+      clip-path: inset(44% 30% 22% 31%);
+      transform-origin: 50% 60%;
+      animation-name: check-draw;
+    }
+    /* Slide top and bottom parameter tracks in opposite directions. */
+    &[data-motion="sliders"]::before {
+      clip-path: inset(0 0 50% 0);
+      animation-name: slider-top;
+    }
+    &[data-motion="sliders"]::after {
+      content: '';
+      clip-path: inset(50% 0 0 0);
+      animation-name: slider-bottom;
+    }
+    /* Keep the camera body still and snap only its central lens iris. */
+    &[data-motion="lens"]::before {
+      mask-image: var(--icon), radial-gradient(circle closest-side at 50% 51.6%, var(--hk-black) 40%, transparent 41%);
+      mask-composite: subtract;
+    }
+    &[data-motion="lens"]::after {
+      content: '';
+      mask-image: var(--icon), radial-gradient(circle closest-side at 50% 51.6%, var(--hk-black) 40%, transparent 41%);
+      mask-composite: intersect;
+      transform-origin: 50% 51.6%;
+      animation-name: shutter;
+    }
     &[data-motion="sharpen"]::before { animation-name: pop; --peak: 1 .58; transform-origin: 50% 90%; }
     &[data-motion="fit"]::before { animation-name: pop; --peak: .7 1.12; }
     &[data-motion="focus"]::before { animation-name: pop; --peak: .76; }
@@ -174,5 +209,32 @@ button:enabled:not([aria-disabled="true"]):is(:hover, :focus-visible) > span.app
 @keyframes shutter {
   34% { scale: .28; }
   60% { scale: 1.16; }
+}
+
+@keyframes flow-ghost {
+  0%, 72% { opacity: .32; }
+  100% { opacity: 0; }
+}
+
+@keyframes flow-sweep {
+  0% { clip-path: inset(0 100% 0 0); }
+  62% { clip-path: inset(0 0 0 0); scale: 1.06; }
+  100% { clip-path: inset(0 0 0 0); scale: 1; }
+}
+
+@keyframes check-draw {
+  0% { clip-path: inset(44% 69% 22% 31%); }
+  60% { clip-path: inset(44% 30% 22% 31%); scale: 1.08; }
+  100% { clip-path: inset(44% 30% 22% 31%); scale: 1; }
+}
+
+@keyframes slider-top {
+  35% { translate: 12% 0; }
+  70% { translate: -8% 0; }
+}
+
+@keyframes slider-bottom {
+  35% { translate: -12% 0; }
+  70% { translate: 8% 0; }
 }
 </style>

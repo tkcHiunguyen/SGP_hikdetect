@@ -1,5 +1,5 @@
 <script setup>
-import { computed } from 'vue'
+import { computed, ref } from 'vue'
 import actualSize from '@/assets/icons/mvs/ActualSize.png'
 import fitToWindow from '@/assets/icons/mvs/FitToWindow.png'
 import gridNormal from '@/assets/icons/mvs/ic_grid_normal.png'
@@ -12,10 +12,12 @@ import AppIcon from '@/components/ui/AppIcon.vue'
 import AppPanel from '@/components/ui/AppPanel.vue'
 import AppStatusBadge from '@/components/ui/AppStatusBadge.vue'
 import AppTooltip from '@/components/ui/AppTooltip.vue'
+import DetectConfigModal from './components/DetectConfigModal.vue'
 import { useDetectHeader } from './useDetectHeader.js'
 
 const props = defineProps({ zoom: { type: Object, required: true } })
 const emit = defineEmits(['zoom'])
+const configOpen = ref(false)
 
 const {
   detect,
@@ -40,6 +42,10 @@ function handleFitZoom() {
 
 function handleActualZoom() {
   emit('zoom', 'actual')
+}
+
+function handleOpenConfig() {
+  configOpen.value = true
 }
 </script>
 
@@ -155,6 +161,7 @@ function handleActualZoom() {
             text-color="var(--hk-text)"
             hover-color="var(--hk-white)"
             hover-text-color="var(--hk-black)"
+            @click="handleOpenConfig"
           >
             <AppIcon :src="slidersIcon" size="sm" color="var(--hk-primary)" hover-motion="adjust" />
             Config
@@ -182,6 +189,7 @@ function handleActualZoom() {
         </div>
       </div>
     </div>
+    <DetectConfigModal v-model:open="configOpen" />
   </AppPanel>
 </template>
 
