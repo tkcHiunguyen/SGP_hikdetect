@@ -8,8 +8,10 @@ from fastapi import HTTPException, Request, Response, WebSocket, WebSocketDiscon
 from fastapi.responses import FileResponse
 
 from ..cameras.schemas import ConnectionId, DeviceId
-from .errors import DetectionConflictError, DetectionParameterError
+from .errors import DetectionConflictError, DetectionParameterError, DetectionUnavailableError
 from .schemas import (
+    DetectionConfigResponse,
+    DetectionConfigUpdateRequest,
     DetectionStatusResponse,
     PaperImageKind,
     PaperReferenceApplyRequest,
@@ -47,8 +49,10 @@ async def start_live_detection(
         raise HTTPException(status_code=409, detail=str(exc)) from exc
     except DetectionParameterError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
-    except (OSError, RuntimeError) as exc:
+    except DetectionUnavailableError as exc:
         raise HTTPException(status_code=503, detail=str(exc)) from exc
+    except (OSError, RuntimeError, asyncio.TimeoutError) as exc:
+        raise HTTPException(status_code=503, detail="Could not start live detection.") from exc
 
 
 async def stop_live_detection(
@@ -64,8 +68,49 @@ async def stop_live_detection(
         )
     except DetectionConflictError as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
-    except (OSError, RuntimeError) as exc:
+    except DetectionUnavailableError as exc:
         raise HTTPException(status_code=503, detail=str(exc)) from exc
+    except (OSError, RuntimeError, asyncio.TimeoutError) as exc:
+        raise HTTPException(status_code=503, detail="Could not stop live detection.") from exc
+
+
+async def get_detection_config(
+    device_id: DeviceId,
+    connection_id: ConnectionId,
+    response: Response,
+) -> DetectionConfigResponse:
+    """Read the persisted detection configuration for the active camera session."""
+    response.headers["Cache-Control"] = "no-store"
+    try:
+        return await detection_service.get_config(device_id, connection_id)
+    except DetectionConflictError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    except DetectionUnavailableError as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+    except (OSError, RuntimeError, asyncio.TimeoutError) as exc:
+        raise HTTPException(status_code=503, detail="Detection configuration unavailable.") from exc
+
+
+async def update_detection_config(
+    payload: DetectionConfigUpdateRequest,
+    request: Request,
+    response: Response,
+) -> DetectionConfigResponse:
+    """Persist detection configuration in MySQL, hot-update any active worker, and broadcast it."""
+    response.headers["Cache-Control"] = "no-store"
+    try:
+        return await detection_service.update_config(
+            payload,
+            client_uid=request.headers.get("x-client-id"),
+        )
+    except DetectionConflictError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    except DetectionParameterError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    except DetectionUnavailableError as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+    except (OSError, RuntimeError, asyncio.TimeoutError) as exc:
+        raise HTTPException(status_code=503, detail="Could not save detection configuration.") from exc
 
 
 async def get_paper_reference(
@@ -79,8 +124,10 @@ async def get_paper_reference(
         return await detection_service.get_paper_reference(device_id, connection_id)
     except DetectionConflictError as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
-    except (OSError, RuntimeError) as exc:
-        raise HTTPException(status_code=503, detail=str(exc) or "Clean paper sample unavailable.") from exc
+    except DetectionUnavailableError as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+    except (OSError, RuntimeError, asyncio.TimeoutError) as exc:
+        raise HTTPException(status_code=503, detail="Clean paper sample unavailable.") from exc
 
 
 async def capture_paper_snapshot(
@@ -99,8 +146,10 @@ async def capture_paper_snapshot(
         raise HTTPException(status_code=409, detail=str(exc)) from exc
     except DetectionParameterError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
-    except (OSError, RuntimeError) as exc:
-        raise HTTPException(status_code=503, detail=str(exc) or "Could not acquire camera frame.") from exc
+    except DetectionUnavailableError as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+    except (OSError, RuntimeError, asyncio.TimeoutError) as exc:
+        raise HTTPException(status_code=503, detail="Could not acquire camera frame.") from exc
 
 
 async def get_paper_snapshot_image(snapshot_id: SnapshotId) -> Response:
@@ -127,8 +176,10 @@ async def apply_paper_reference(
         raise HTTPException(status_code=409, detail=str(exc)) from exc
     except DetectionParameterError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
-    except (OSError, RuntimeError) as exc:
-        raise HTTPException(status_code=503, detail=str(exc) or "Could not save clean paper sample.") from exc
+    except DetectionUnavailableError as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+    except (OSError, RuntimeError, asyncio.TimeoutError) as exc:
+        raise HTTPException(status_code=503, detail="Could not save clean paper sample.") from exc
 
 
 async def clear_paper_reference(
@@ -147,8 +198,10 @@ async def clear_paper_reference(
         )
     except DetectionConflictError as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
-    except (OSError, RuntimeError) as exc:
-        raise HTTPException(status_code=503, detail=str(exc) or "Could not clear clean paper sample.") from exc
+    except DetectionUnavailableError as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+    except (OSError, RuntimeError, asyncio.TimeoutError) as exc:
+        raise HTTPException(status_code=503, detail="Could not clear clean paper sample.") from exc
 
 
 async def get_paper_reference_image(
@@ -161,8 +214,10 @@ async def get_paper_reference_image(
         path = await detection_service.get_paper_reference_image(device_id, connection_id, kind)
     except DetectionConflictError as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
-    except (OSError, RuntimeError) as exc:
-        raise HTTPException(status_code=503, detail=str(exc) or "Clean paper image unavailable.") from exc
+    except DetectionUnavailableError as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+    except (OSError, RuntimeError, asyncio.TimeoutError) as exc:
+        raise HTTPException(status_code=503, detail="Clean paper image unavailable.") from exc
     if path is None:
         raise HTTPException(status_code=404, detail="Clean paper sample image not found.")
     return FileResponse(path, media_type="image/png", headers={"Cache-Control": "no-store"})

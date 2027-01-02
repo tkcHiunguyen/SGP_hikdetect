@@ -64,6 +64,7 @@ const stopListening = listenForCameraEvents(
 )
 const stopListeningDetection = listenForDetectionEvents(socket, {
   onState: detect.applyStatus,
+  onConfig: detect.applyConfig,
   onPaperReference: detect.applyPaperReference,
   onError: message => {
     detect.applyError(message)

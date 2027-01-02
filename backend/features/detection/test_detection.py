@@ -11,11 +11,13 @@ from unittest.mock import AsyncMock, patch
 
 import numpy as np
 
-from backend.features.cameras.schemas import CameraConnectionStatus
+from backend.features.cameras.errors import CameraConflictError
+from backend.features.cameras.schemas import CameraConnectionStatus, CameraSummary
 from backend.features.cameras.service import CameraService
 from backend.features.cameras.stream_runtime import Frame, StreamRuntime
 from backend.features.detection import controller as detection_controller
 from backend.features.detection.core.detection_engine import DetectEngine
+from backend.features.detection.core.paper_break import PaperCheckSettings
 from backend.features.detection.errors import DetectionConflictError, DetectionParameterError
 from backend.features.detection.events import DetectionEventPublisher
 from backend.features.detection.schemas import RoiRect
@@ -92,27 +94,39 @@ class FakeCameraService(CameraService):
     async def current_stream(self) -> StreamRuntime | None:
         return self.fake_stream
 
+    async def confirmed_active_stream(
+        self,
+        device_id: str,
+        connection_id: str,
+    ) -> tuple[CameraSummary, StreamRuntime, Frame]:
+        status = self.fake_status
+        if not status.connected or status.device_id != device_id or status.connection_id != connection_id:
+            raise CameraConflictError("The confirmed camera connection is no longer active.")
+        stream = self.fake_stream
+        if not status.streaming or stream is None or not stream.running or stream.device_id != device_id:
+            raise CameraConflictError("Start camera acquisition before running detection.")
+        latest = stream.latest_frame()
+        if latest is None:
+            raise CameraConflictError("Waiting for the first camera frame before running detection.")
+        return self._resolve_camera_summary(device_id), stream, latest
+
 
 class DetectionCoreTests(unittest.TestCase):
-    def test_placeholder_pipeline_calls_paper_break_then_spot_detection(self) -> None:
+    def test_engine_runs_paper_guard_then_spot_detection_and_returns_original_image(self) -> None:
         clean = make_paper_image()
-        call_order: list[str] = []
-
-        def fake_paper(img: np.ndarray) -> np.ndarray:
-            call_order.append("paper_break")
-            return img
+        spot_calls = {"n": 0}
 
         def fake_spot(img: np.ndarray) -> np.ndarray:
-            call_order.append("spot_detection")
+            spot_calls["n"] += 1
             return img
 
         engine = DetectEngine()
-        with (
-            patch("backend.features.detection.core.detection_engine.run_paper_break", side_effect=fake_paper),
-            patch("backend.features.detection.core.detection_engine.run_spot_detection", side_effect=fake_spot),
-        ):
+        with patch("backend.features.detection.core.detection_engine.run_spot_detection", side_effect=fake_spot):
+            # Without a paper reference while enabled, downstream is blocked and original image is preserved.
             res = engine.process(clean, roi=(40, 30, 240, 180))
-            self.assertEqual(call_order, ["paper_break", "spot_detection"])
+            self.assertEqual(res.paper.state, "PAPER_REFERENCE_REQUIRED")
+            self.assertFalse(res.paper.allow_downstream)
+            self.assertEqual(spot_calls["n"], 0)
             self.assertIs(res.image, clean)
             self.assertGreaterEqual(res.elapsed_ms, 0.0)
 
@@ -319,7 +333,11 @@ class DetectionServiceAndApiTests(unittest.IsolatedAsyncioTestCase):
         fake_cam.fake_stream = stream
         fake_sio = FakeSocketServer()
         publisher = DetectionEventPublisher(fake_sio)
-        service = DetectionService(fake_cam, publisher)
+        service = DetectionService(
+            fake_cam,
+            publisher,
+            default_paper_settings=PaperCheckSettings(paper_check_enabled=False),
+        )
         service.startup()
         try:
             with patch.object(detection_controller, "detection_service", service):
@@ -387,7 +405,11 @@ class DetectionServiceAndApiTests(unittest.IsolatedAsyncioTestCase):
         stream = self._make_runtime_with_images([clean])
         fake_cam = FakeCameraService()
         fake_cam.fake_stream = stream
-        service = DetectionService(fake_cam, DetectionEventPublisher(FakeSocketServer()))
+        service = DetectionService(
+            fake_cam,
+            DetectionEventPublisher(FakeSocketServer()),
+            default_paper_settings=PaperCheckSettings(paper_check_enabled=False),
+        )
         service.startup()
 
         async def open_ws(query: str) -> tuple[asyncio.Queue, asyncio.Queue, asyncio.Task]:

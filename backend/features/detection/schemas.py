@@ -5,6 +5,7 @@ from typing import Annotated, Literal
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints
 
 from ..cameras.schemas import ConnectionId, DeviceId
+from .core.paper_break import PaperCheckSettings, PaperState
 
 DetectorState = Literal["idle", "running", "error"]
 PaperImageKind = Literal["context", "preview"]
@@ -12,7 +13,7 @@ SnapshotId = Annotated[str, StringConstraints(pattern=r"^[0-9a-f]{32}$")]
 
 
 class RoiRect(BaseModel):
-    model_config = ConfigDict(extra="forbid")
+    model_config = ConfigDict(extra="forbid", strict=True)
 
     x: int = Field(ge=0, le=65535)
     y: int = Field(ge=0, le=65535)
@@ -41,7 +42,63 @@ class StopDetectionRequest(BaseModel):
     connection_id: ConnectionId | None = None
 
 
+class PaperCheckConfig(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+
+    paper_check_enabled: bool = True
+    paper_resize_scale: float = Field(default=0.1, ge=0.01, le=1.0, allow_inf_nan=False)
+    paper_confirm_frames: int = Field(default=2, ge=1, le=1000)
+    paper_release_frames: int = Field(default=3, ge=1, le=1000)
+    paper_brightness_tolerance: float = Field(default=18.0, ge=0.0, le=255.0, allow_inf_nan=False)
+    paper_accept_ratio: float = Field(default=0.90, ge=0.01, le=1.0, allow_inf_nan=False)
+    paper_flatten_enabled: bool = False
+
+    def to_settings(self) -> PaperCheckSettings:
+        return PaperCheckSettings(
+            paper_check_enabled=self.paper_check_enabled,
+            paper_resize_scale=float(self.paper_resize_scale),
+            paper_confirm_frames=int(self.paper_confirm_frames),
+            paper_release_frames=int(self.paper_release_frames),
+            paper_brightness_tolerance=float(self.paper_brightness_tolerance),
+            paper_accept_ratio=float(self.paper_accept_ratio),
+            paper_flatten_enabled=self.paper_flatten_enabled,
+        )
+
+
+class PaperCheckConfigUpdate(BaseModel):
+    """Full PUT payload requiring every Paper Check field so partial writes cannot reset saved values."""
+
+    model_config = ConfigDict(extra="forbid", strict=True)
+
+    paper_check_enabled: bool
+    paper_resize_scale: float = Field(ge=0.01, le=1.0, allow_inf_nan=False)
+    paper_confirm_frames: int = Field(ge=1, le=1000)
+    paper_release_frames: int = Field(ge=1, le=1000)
+    paper_brightness_tolerance: float = Field(ge=0.0, le=255.0, allow_inf_nan=False)
+    paper_accept_ratio: float = Field(ge=0.01, le=1.0, allow_inf_nan=False)
+    paper_flatten_enabled: bool
+
+    def to_config(self) -> PaperCheckConfig:
+        return PaperCheckConfig(**self.model_dump())
+
+    def to_settings(self) -> PaperCheckSettings:
+        return self.to_config().to_settings()
+
+
+class DetectionConfigUpdateRequest(DetectionSessionRequest):
+    paper_check: PaperCheckConfigUpdate
+
+
+class DetectionConfigResponse(BaseModel):
+    device_id: str
+    connection_id: str
+    paper_check: PaperCheckConfig = Field(default_factory=PaperCheckConfig)
+    version: int = 0
+
+
 class PaperSnapshotRequest(DetectionSessionRequest):
+    model_config = ConfigDict(extra="forbid", strict=True)
+
     fresh: bool = False
 
 
@@ -94,4 +151,14 @@ class DetectionStatusResponse(BaseModel):
     skipped_frames: int = 0
     last_elapsed_ms: float = 0.0
     frame_index: int | None = None
+    paper_state: PaperState | None = None
+    paper_accepted_ratio: float | None = None
+    paper_accept_ratio: float | None = None
+    paper_brightness_range: tuple[float, float] | None = None
+    paper_confirm_frames: int | None = None
+    paper_release_frames: int | None = None
+    paper_flatten_applied: bool | None = None
+    paper_allow_downstream: bool | None = None
+    paper_candidate: bool | None = None
+    paper_resize_shape: tuple[int, int] | None = None
     error: str | None = None

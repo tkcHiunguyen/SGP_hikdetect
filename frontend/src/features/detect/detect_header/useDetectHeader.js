@@ -28,7 +28,10 @@ export function useDetectHeader() {
   const frameIndexText = computed(() => (hasProcessedFrame.value ? `Frame ${detect.status.frameIndex}` : 'Frame --'))
 
   const statusBadge = computed(() => {
-    if (detect.isRunning) return { label: 'Running', tone: 'success' }
+    if (detect.isRunning) {
+      if (detect.status.paperAllowDownstream === false) return { label: 'Pending', tone: 'warning' }
+      return { label: 'Running', tone: 'success' }
+    }
     if (detect.status.state === 'error' || detect.lastError) return { label: 'Error', tone: 'danger' }
     return { label: 'Idle', tone: 'neutral' }
   })

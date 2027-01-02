@@ -1,4 +1,33 @@
-import { deleteJson, getJson, postJson } from '../http.js'
+import { deleteJson, getJson, postJson, putJson } from '../http.js'
+
+export const DEFAULT_PAPER_CHECK_CONFIG = Object.freeze({
+  paperCheckEnabled: true,
+  paperResizeScale: 0.1,
+  paperConfirmFrames: 2,
+  paperReleaseFrames: 3,
+  paperBrightnessTolerance: 18,
+  paperAcceptRatio: 0.9,
+  paperFlattenEnabled: false,
+})
+
+const PAPER_STATES = new Set([
+  'PAPER_CHECK_DISABLED',
+  'PAPER_REFERENCE_REQUIRED',
+  'PAPER_ROI_REQUIRED',
+  'PAPER_ROI_INVALID',
+  'PAPER_REFERENCE_MISMATCH',
+  'PAPER_FLATTEN_REFERENCE_REQUIRED',
+  'PAPER_PRESENT',
+  'PAPER_BREAK_SUSPECTED',
+])
+
+function readNumberPair(raw, integerOnly = false) {
+  if (!Array.isArray(raw) || raw.length !== 2) return null
+  const valid = integerOnly
+    ? raw.every(value => Number.isInteger(value) && value > 0)
+    : raw.every(value => typeof value === 'number' && Number.isFinite(value))
+  return valid ? [raw[0], raw[1]] : null
+}
 
 function readRoi(raw) {
   if (raw == null) return null
@@ -34,6 +63,20 @@ export function readDetectionStatus(raw) {
     skippedFrames: Number.isInteger(raw.skipped_frames) ? raw.skipped_frames : 0,
     lastElapsedMs: Number.isFinite(raw.last_elapsed_ms) ? raw.last_elapsed_ms : 0,
     frameIndex: Number.isSafeInteger(raw.frame_index) ? raw.frame_index : null,
+    paperState: typeof raw.paper_state === 'string' && PAPER_STATES.has(raw.paper_state) ? raw.paper_state : null,
+    paperAcceptedRatio: typeof raw.paper_accepted_ratio === 'number' && Number.isFinite(raw.paper_accepted_ratio)
+      ? raw.paper_accepted_ratio
+      : null,
+    paperAcceptRatio: typeof raw.paper_accept_ratio === 'number' && Number.isFinite(raw.paper_accept_ratio)
+      ? raw.paper_accept_ratio
+      : null,
+    paperBrightnessRange: readNumberPair(raw.paper_brightness_range),
+    paperConfirmFrames: Number.isInteger(raw.paper_confirm_frames) ? raw.paper_confirm_frames : null,
+    paperReleaseFrames: Number.isInteger(raw.paper_release_frames) ? raw.paper_release_frames : null,
+    paperFlattenApplied: typeof raw.paper_flatten_applied === 'boolean' ? raw.paper_flatten_applied : null,
+    paperAllowDownstream: typeof raw.paper_allow_downstream === 'boolean' ? raw.paper_allow_downstream : null,
+    paperCandidate: typeof raw.paper_candidate === 'boolean' ? raw.paper_candidate : null,
+    paperResizeShape: readNumberPair(raw.paper_resize_shape, true),
     error: typeof raw.error === 'string' && raw.error ? raw.error : null,
   }
 }
@@ -106,6 +149,51 @@ export function readPaperReferenceResponse(raw) {
   }
 }
 
+export function readPaperCheckConfig(raw) {
+  if (!raw || typeof raw !== 'object') return { ...DEFAULT_PAPER_CHECK_CONFIG }
+  return {
+    paperCheckEnabled: typeof raw.paper_check_enabled === 'boolean'
+      ? raw.paper_check_enabled
+      : DEFAULT_PAPER_CHECK_CONFIG.paperCheckEnabled,
+    paperResizeScale: typeof raw.paper_resize_scale === 'number' && Number.isFinite(raw.paper_resize_scale)
+      ? raw.paper_resize_scale
+      : DEFAULT_PAPER_CHECK_CONFIG.paperResizeScale,
+    paperConfirmFrames: Number.isInteger(raw.paper_confirm_frames) && raw.paper_confirm_frames >= 1
+      ? raw.paper_confirm_frames
+      : DEFAULT_PAPER_CHECK_CONFIG.paperConfirmFrames,
+    paperReleaseFrames: Number.isInteger(raw.paper_release_frames) && raw.paper_release_frames >= 1
+      ? raw.paper_release_frames
+      : DEFAULT_PAPER_CHECK_CONFIG.paperReleaseFrames,
+    paperBrightnessTolerance: typeof raw.paper_brightness_tolerance === 'number'
+      && Number.isFinite(raw.paper_brightness_tolerance)
+      ? raw.paper_brightness_tolerance
+      : DEFAULT_PAPER_CHECK_CONFIG.paperBrightnessTolerance,
+    paperAcceptRatio: typeof raw.paper_accept_ratio === 'number' && Number.isFinite(raw.paper_accept_ratio)
+      ? raw.paper_accept_ratio
+      : DEFAULT_PAPER_CHECK_CONFIG.paperAcceptRatio,
+    paperFlattenEnabled: typeof raw.paper_flatten_enabled === 'boolean'
+      ? raw.paper_flatten_enabled
+      : DEFAULT_PAPER_CHECK_CONFIG.paperFlattenEnabled,
+  }
+}
+
+export function readDetectionConfigResponse(raw) {
+  if (
+    !raw
+    || typeof raw !== 'object'
+    || typeof raw.device_id !== 'string'
+    || typeof raw.connection_id !== 'string'
+  ) {
+    throw new SyntaxError('Invalid detection config response')
+  }
+  return {
+    deviceId: raw.device_id,
+    connectionId: raw.connection_id,
+    paperCheck: readPaperCheckConfig(raw.paper_check),
+    version: Number.isInteger(raw.version) ? raw.version : 0,
+  }
+}
+
 export async function getDetectionStatus(signal) {
   return readDetectionStatus(await getJson('/api/detection/status', signal))
 }
@@ -154,4 +242,26 @@ export async function applyPaperReference({ deviceId, connectionId, snapshotId, 
 export async function clearPaperReference({ deviceId, connectionId }, signal) {
   const query = queryParams({ device_id: deviceId, connection_id: connectionId })
   return readPaperReferenceResponse(await deleteJson(`/api/detection/paper-reference?${query}`, signal))
+}
+
+export async function getDetectionConfig(deviceId, connectionId, signal) {
+  const query = queryParams({ device_id: deviceId, connection_id: connectionId })
+  return readDetectionConfigResponse(await getJson(`/api/detection/config?${query}`, signal))
+}
+
+export async function updateDetectionConfig({ deviceId, connectionId, paperCheck }, signal) {
+  const payload = {
+    device_id: deviceId,
+    connection_id: connectionId,
+    paper_check: {
+      paper_check_enabled: Boolean(paperCheck.paperCheckEnabled),
+      paper_resize_scale: Number(paperCheck.paperResizeScale),
+      paper_confirm_frames: Math.round(Number(paperCheck.paperConfirmFrames)),
+      paper_release_frames: Math.round(Number(paperCheck.paperReleaseFrames)),
+      paper_brightness_tolerance: Number(paperCheck.paperBrightnessTolerance),
+      paper_accept_ratio: Number(paperCheck.paperAcceptRatio),
+      paper_flatten_enabled: Boolean(paperCheck.paperFlattenEnabled),
+    },
+  }
+  return readDetectionConfigResponse(await putJson('/api/detection/config', payload, signal))
 }

@@ -81,6 +81,24 @@ class CameraService:
                 raise CameraConflictError("The confirmed camera connection is no longer active.")
             return self._resolve_camera_summary(device_id)
 
+    async def confirmed_active_stream(
+        self,
+        device_id: str,
+        connection_id: str,
+    ) -> tuple[CameraSummary, StreamRuntime, Frame]:
+        """Atomically verify camera session + active stream + first frame and return cached summary."""
+        async with self._device_lock:
+            status = await asyncio.to_thread(mvs.connection_status)
+            if not status.connected or status.device_id != device_id or status.connection_id != connection_id:
+                raise CameraConflictError("The confirmed camera connection is no longer active.")
+            stream = mvs.current_stream()
+            if not status.streaming or stream is None or not stream.running or stream.device_id != device_id:
+                raise CameraConflictError("Start camera acquisition before running detection.")
+            latest = stream.latest_frame()
+            if latest is None:
+                raise CameraConflictError("Waiting for the first camera frame before running detection.")
+            return self._resolve_camera_summary(device_id), stream, latest
+
     async def acquire_single_frame(
         self,
         device_id: str,

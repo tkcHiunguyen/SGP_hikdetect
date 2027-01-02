@@ -7,3 +7,7 @@ class DetectionConflictError(RuntimeError):
 
 class DetectionParameterError(ValueError):
     """Raised when detection ROI or frame format is invalid."""
+
+
+class DetectionUnavailableError(RuntimeError):
+    """Raised with a safe public message when a backing dependency (e.g. MySQL) is unavailable."""

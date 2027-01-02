@@ -26,6 +26,15 @@ export function postJson(path, body, signal) {
   })
 }
 
+export function putJson(path, body, signal) {
+  return requestJson(path, {
+    method: 'PUT',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify(body),
+    signal,
+  })
+}
+
 export function deleteJson(path, signal) {
   return requestJson(path, { method: 'DELETE', signal })
 }

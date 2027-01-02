@@ -14,6 +14,7 @@ import numpy as np
 
 from ..cameras.stream_runtime import Frame, StreamRuntime
 from .core.detection_engine import DetectEngine
+from .core.paper_break import PaperCheckSettings, PaperReferenceSample, PaperState
 from .errors import DetectionParameterError
 from .schemas import DetectionStatusResponse, RoiRect
 
@@ -134,6 +135,8 @@ class LiveDetectionWorker:
         connection_id: str,
         run_id: str,
         roi_tuple: tuple[int, int, int, int],
+        paper_reference: PaperReferenceSample | None = None,
+        paper_settings: PaperCheckSettings | None = None,
         on_state: Callable[[DetectionStatusResponse], None] | None = None,
         on_exit: Callable[[LiveDetectionWorker, str | None], None] | None = None,
         publish_interval_s: float = STATE_PUBLISH_INTERVAL_SECONDS,
@@ -145,6 +148,8 @@ class LiveDetectionWorker:
         self.run_id = run_id
         self._sink_name = f"{DETECTION_SINK_NAME}:{run_id}"
         self._roi_tuple = roi_tuple
+        self._paper_reference = paper_reference
+        self._pending_paper_settings = paper_settings
         self._roi_rect = RoiRect(
             x=roi_tuple[0],
             y=roi_tuple[1],
@@ -158,6 +163,7 @@ class LiveDetectionWorker:
         self._output_ready = threading.Condition()
         self._stop_event = threading.Event()
         self._exited = threading.Event()
+        self._started = False
         self._pending: Frame | None = None
         self._latest_output: DetectionOutputFrame | None = None
         self._output_revision = 0
@@ -167,14 +173,45 @@ class LiveDetectionWorker:
         self._skipped_frames = 0
         self._last_elapsed_ms = 0.0
         self._last_frame_index: int | None = None
+        active_cfg = paper_settings or engine.paper_guard.settings
+        self._paper_state: PaperState | None = (
+            "PAPER_CHECK_DISABLED"
+            if not active_cfg.paper_check_enabled
+            else ("PAPER_REFERENCE_REQUIRED" if paper_reference is None else None)
+        )
+        self._paper_accepted_ratio: float | None = None
+        self._paper_accept_ratio: float | None = round(float(active_cfg.paper_accept_ratio), 4)
+        self._paper_brightness_range: tuple[float, float] | None = None
+        self._paper_confirm_frames: int | None = int(active_cfg.paper_confirm_frames)
+        self._paper_release_frames: int | None = int(active_cfg.paper_release_frames)
+        self._paper_flatten_applied: bool | None = False if not active_cfg.paper_check_enabled else None
+        self._paper_allow_downstream: bool | None = (
+            True
+            if not active_cfg.paper_check_enabled
+            else (False if paper_reference is None else None)
+        )
+        self._paper_candidate: bool | None = False if not active_cfg.paper_check_enabled else None
+        self._paper_resize_shape: tuple[int, int] | None = None
         self._started_at = time.monotonic()
         self._thread = threading.Thread(target=self._run, name="detection-worker", daemon=True)
+
+    def update_paper_settings(self, settings: PaperCheckSettings) -> None:
+        """Schedule a thread-safe PaperBreakGuard settings update on the worker thread."""
+        with self._condition:
+            self._pending_paper_settings = settings
+            self._condition.notify()
 
     @property
     def running(self) -> bool:
         return not self._stop_event.is_set() and not self._exited.is_set() and self._stream.running
 
+    @property
+    def alive(self) -> bool:
+        """Return True while the worker thread has been started and has not fully exited."""
+        return self._started and (not self._exited.is_set() or self._thread.is_alive())
+
     def start(self) -> None:
+        self._started = True
         self._started_at = time.monotonic()
         self._stream.add_frame_sink(self._sink_name, self.push_frame)
         self._thread.start()
@@ -208,6 +245,16 @@ class LiveDetectionWorker:
             skipped_frames = self._skipped_frames
             last_elapsed_ms = self._last_elapsed_ms if is_running else 0.0
             frame_index = self._last_frame_index if is_running else None
+            paper_state = self._paper_state if is_running else None
+            paper_accepted_ratio = self._paper_accepted_ratio if is_running else None
+            paper_accept_ratio = self._paper_accept_ratio if is_running else None
+            paper_brightness_range = self._paper_brightness_range if is_running else None
+            paper_confirm_frames = self._paper_confirm_frames if is_running else None
+            paper_release_frames = self._paper_release_frames if is_running else None
+            paper_flatten_applied = self._paper_flatten_applied if is_running else None
+            paper_allow_downstream = self._paper_allow_downstream if is_running else None
+            paper_candidate = self._paper_candidate if is_running else None
+            paper_resize_shape = self._paper_resize_shape if is_running else None
         state = "error" if error else ("running" if is_running else "idle")
         return DetectionStatusResponse(
             state=state,
@@ -223,6 +270,16 @@ class LiveDetectionWorker:
             skipped_frames=skipped_frames,
             last_elapsed_ms=last_elapsed_ms,
             frame_index=frame_index,
+            paper_state=paper_state,
+            paper_accepted_ratio=paper_accepted_ratio,
+            paper_accept_ratio=paper_accept_ratio,
+            paper_brightness_range=paper_brightness_range,
+            paper_confirm_frames=paper_confirm_frames,
+            paper_release_frames=paper_release_frames,
+            paper_flatten_applied=paper_flatten_applied,
+            paper_allow_downstream=paper_allow_downstream,
+            paper_candidate=paper_candidate,
+            paper_resize_shape=paper_resize_shape,
             error=error,
         )
 
@@ -232,15 +289,55 @@ class LiveDetectionWorker:
         try:
             while not self._stop_event.is_set():
                 with self._condition:
-                    if self._pending is None and self._stream.running and not self._stop_event.is_set():
+                    if (
+                        self._pending is None
+                        and self._pending_paper_settings is None
+                        and self._stream.running
+                        and not self._stop_event.is_set()
+                    ):
                         self._condition.wait(timeout=min(WAIT_POLL_INTERVAL_SECONDS, self._publish_interval_s))
                     frame = self._pending
                     self._pending = None
+                    pending_settings = self._pending_paper_settings
+                    self._pending_paper_settings = None
                 if self._stop_event.is_set() or not self._stream.running:
                     break
+                state_changed = False
+                if pending_settings is not None and frame is None:
+                    changed = self._engine.configure_paper(pending_settings)
+                    paper_cfg = self._engine.paper_guard.settings
+                    with self._condition:
+                        self._paper_accept_ratio = round(float(paper_cfg.paper_accept_ratio), 4)
+                        self._paper_confirm_frames = int(paper_cfg.paper_confirm_frames)
+                        self._paper_release_frames = int(paper_cfg.paper_release_frames)
+                        if not paper_cfg.paper_check_enabled:
+                            self._paper_state = "PAPER_CHECK_DISABLED"
+                            self._paper_accepted_ratio = None
+                            self._paper_brightness_range = None
+                            self._paper_flatten_applied = False
+                            self._paper_allow_downstream = True
+                            self._paper_candidate = False
+                            self._paper_resize_shape = None
+                            state_changed = True
+                        elif changed:
+                            self._paper_state = (
+                                "PAPER_REFERENCE_REQUIRED" if self._paper_reference is None else None
+                            )
+                            self._paper_accepted_ratio = None
+                            self._paper_brightness_range = None
+                            self._paper_flatten_applied = None
+                            self._paper_allow_downstream = False if self._paper_reference is None else None
+                            self._paper_candidate = None
+                            self._paper_resize_shape = None
+                            state_changed = True
                 if frame is not None:
                     image = frame_to_image(frame)
-                    result = self._engine.process(image, roi=self._roi_tuple)
+                    result = self._engine.process(
+                        image,
+                        roi=self._roi_tuple,
+                        paper_reference=self._paper_reference,
+                        paper_settings=pending_settings,
+                    )
                     elapsed_ms = round(float(result.elapsed_ms), 2)
                     width, height, pixel_format, pixels = image_to_output_pixels(result.image, frame)
                     output = DetectionOutputFrame(
@@ -260,13 +357,37 @@ class LiveDetectionWorker:
                         self._latest_output = output
                         self._output_revision += 1
                         self._output_ready.notify_all()
+                    paper = result.paper
                     with self._condition:
                         self._processed_frames += 1
                         self._last_elapsed_ms = elapsed_ms
                         self._last_frame_index = frame.frame_index
                         self._process_times.append(finished_at)
+                        if paper is not None:
+                            paper_cfg = self._engine.paper_guard.settings
+                            state_changed = paper.state != self._paper_state
+                            self._paper_state = paper.state
+                            self._paper_accepted_ratio = (
+                                round(float(paper.accepted_ratio), 4) if paper.mask is not None else None
+                            )
+                            self._paper_accept_ratio = round(float(paper_cfg.paper_accept_ratio), 4)
+                            self._paper_brightness_range = (
+                                (round(float(paper.brightness_range[0]), 2), round(float(paper.brightness_range[1]), 2))
+                                if paper.brightness_range is not None
+                                else None
+                            )
+                            self._paper_confirm_frames = int(paper_cfg.paper_confirm_frames)
+                            self._paper_release_frames = int(paper_cfg.paper_release_frames)
+                            self._paper_flatten_applied = paper.flattened is not None
+                            self._paper_allow_downstream = paper.allow_downstream
+                            self._paper_candidate = paper.candidate
+                            self._paper_resize_shape = (
+                                (int(paper.mask.shape[1]), int(paper.mask.shape[0]))
+                                if paper.mask is not None
+                                else None
+                            )
                 now = time.monotonic()
-                if now - last_publish >= self._publish_interval_s:
+                if state_changed or now - last_publish >= self._publish_interval_s:
                     last_publish = now
                     if self._on_state is not None and not self._stop_event.is_set() and self._stream.running:
                         self._on_state(self.snapshot())

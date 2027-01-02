@@ -27,5 +27,6 @@ defineProps({
   box-shadow: 0 0 6px color-mix(in srgb, currentColor 50%, transparent);
 }
 .status-badge[data-tone='success'] { color: var(--hk-success); }
+.status-badge[data-tone='warning'] { color: var(--hk-toast-warning); }
 .status-badge[data-tone='danger'] { color: var(--hk-error); }
 </style>

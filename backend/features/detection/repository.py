@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from datetime import datetime, timezone
 import logging
 import re
@@ -15,6 +16,7 @@ from ...db.connection import current_engine, get_db_session
 from ...db.models import CameraDevice, ClientDevice, DetectionConfig
 from ..cameras.repository import _upsert_camera_row, build_camera_key
 from ..cameras.schemas import CameraSummary
+from .errors import DetectionUnavailableError
 
 logger = logging.getLogger("uvicorn.hik")
 
@@ -48,7 +50,7 @@ class DetectionRepository:
     def is_available(self) -> bool:
         return current_engine() is not None
 
-    async def get_paper_reference(self, camera_key: str) -> tuple[dict[str, Any], int] | None:
+    async def get_active_params(self, camera_key: str) -> tuple[dict[str, Any], int] | None:
         if not self.is_available():
             return None
         try:
@@ -59,19 +61,37 @@ class DetectionRepository:
                 config = await _find_active_config(session, int(camera.id))
                 if config is None or not isinstance(config.params_json, dict):
                     return None
-                reference = config.params_json.get("paper_reference")
-                if not isinstance(reference, dict):
-                    return None
-                return dict(reference), int(config.version)
-        except (SQLAlchemyError, OSError) as exc:
-            logger.warning("Could not load paper reference for camera '%s' (%s).", camera_key, exc)
+                return dict(config.params_json), int(config.version)
+        except (SQLAlchemyError, OSError, asyncio.TimeoutError) as exc:
+            logger.warning("Could not load detection config for camera '%s' (%s).", camera_key, exc)
+            raise DetectionUnavailableError("Detection database is temporarily unavailable.") from exc
         return None
 
-    async def save_paper_reference(
+    async def get_paper_reference(self, camera_key: str) -> tuple[dict[str, Any], int] | None:
+        active = await self.get_active_params(camera_key)
+        if active is None:
+            return None
+        params, version = active
+        reference = params.get("paper_reference")
+        if not isinstance(reference, dict):
+            return None
+        return dict(reference), version
+
+    async def get_paper_check_config(self, camera_key: str) -> tuple[dict[str, Any], int] | None:
+        active = await self.get_active_params(camera_key)
+        if active is None:
+            return None
+        params, version = active
+        paper_check = params.get("paper_check")
+        if not isinstance(paper_check, dict):
+            return None
+        return dict(paper_check), version
+
+    async def _save_params_sections(
         self,
         device: CameraSummary,
-        reference: dict[str, Any] | None,
         *,
+        updates: dict[str, dict[str, Any] | None],
         client_uid: str | None = None,
     ) -> tuple[bool, int]:
         if not self.is_available():
@@ -95,8 +115,9 @@ class DetectionRepository:
                     config = await _find_active_config(session, int(camera.id))
                     if config is None:
                         params: dict[str, Any] = {}
-                        if reference is not None:
-                            params["paper_reference"] = dict(reference)
+                        for section, value in updates.items():
+                            if value is not None:
+                                params[section] = dict(value)
                         config = DetectionConfig(
                             camera_id=int(camera.id),
                             name=DEFAULT_CONFIG_NAME,
@@ -110,10 +131,11 @@ class DetectionRepository:
                         session.add(config)
                     else:
                         next_params = dict(config.params_json) if isinstance(config.params_json, dict) else {}
-                        if reference is None:
-                            next_params.pop("paper_reference", None)
-                        else:
-                            next_params["paper_reference"] = dict(reference)
+                        for section, value in updates.items():
+                            if value is None:
+                                next_params.pop(section, None)
+                            else:
+                                next_params[section] = dict(value)
                         config.params_json = next_params
                         config.version = int(config.version) + 1
                         if client_id is not None:
@@ -126,7 +148,33 @@ class DetectionRepository:
                         await session.rollback()
                         if attempt == 1:
                             raise
-        except (SQLAlchemyError, OSError) as exc:
-            logger.warning("Could not save paper reference for camera '%s' (%s).", key, exc)
-            return False, 0
+        except (SQLAlchemyError, OSError, asyncio.TimeoutError) as exc:
+            logger.warning("Could not save detection config for camera '%s' (%s).", key, exc)
+            raise DetectionUnavailableError("Could not save detection data because the database is unavailable.") from exc
         return False, 0
+
+    async def save_paper_reference(
+        self,
+        device: CameraSummary,
+        reference: dict[str, Any] | None,
+        *,
+        client_uid: str | None = None,
+    ) -> tuple[bool, int]:
+        return await self._save_params_sections(
+            device,
+            updates={"paper_reference": reference},
+            client_uid=client_uid,
+        )
+
+    async def save_paper_check_config(
+        self,
+        device: CameraSummary,
+        paper_check: dict[str, Any],
+        *,
+        client_uid: str | None = None,
+    ) -> tuple[bool, int]:
+        return await self._save_params_sections(
+            device,
+            updates={"paper_check": paper_check},
+            client_uid=client_uid,
+        )

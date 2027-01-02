@@ -8,8 +8,20 @@ import AppViewport from '@/components/ui/AppViewport.vue'
 import { useRoi } from '@/composables/useRoi.js'
 import { useCameraStore } from '@/stores/cameraStore.js'
 import { useDetectStore } from '@/stores/detectStore.js'
+import DetectPaperInfoOverlay from './components/DetectPaperInfoOverlay.vue'
 import DetectResultOverlay from './components/DetectResultOverlay.vue'
 import { useDetectionPreview } from './useDetectionPreview.js'
+
+const PAPER_STATE_META = {
+  PAPER_PRESENT: { label: 'Paper Present', tone: 'ok' },
+  PAPER_BREAK_SUSPECTED: { label: 'Paper Break', tone: 'danger' },
+  PAPER_REFERENCE_REQUIRED: { label: 'Paper Sample Required', tone: 'warning' },
+  PAPER_REFERENCE_MISMATCH: { label: 'Sample Size Mismatch', tone: 'warning' },
+  PAPER_FLATTEN_REFERENCE_REQUIRED: { label: 'Context Image Required', tone: 'warning' },
+  PAPER_ROI_REQUIRED: { label: 'Paper ROI Required', tone: 'warning' },
+  PAPER_ROI_INVALID: { label: 'Invalid Paper ROI', tone: 'warning' },
+  PAPER_CHECK_DISABLED: { label: 'Paper Check Off', tone: 'neutral' },
+}
 
 const props = defineProps({ view: { type: Object, required: true } })
 const emit = defineEmits(['frame', 'resize', 'zoom', 'pan'])
@@ -53,6 +65,15 @@ const gridLayer = computed(() => detect.showGrid && hasFrame.value ? 'overlay' :
 const activeRoi = computed(() => {
   if (!hasFrame.value) return null
   return roi.enabled.value ? roi.rect.value : null
+})
+const paperStateBadge = computed(() => {
+  if (!detect.isRunning) return null
+  const state = detect.status.paperState
+  if (!state) return null
+  const meta = PAPER_STATE_META[state] ?? { label: state, tone: 'neutral' }
+  const ratio = detect.status.paperAcceptedRatio
+  const detail = Number.isFinite(ratio) ? `${(ratio * 100).toFixed(1)}%` : null
+  return { ...meta, detail }
 })
 
 // Track viewport size and display scale across layout changes and monitors.
@@ -164,6 +185,24 @@ function handleOpenStream() {
       <DetectResultOverlay v-if="hasFrame" :roi="activeRoi" :view="view" />
 
       <div
+        v-if="paperStateBadge"
+        class="paper-state-pill pointer-events-none absolute top-2.5 left-2.5 z-10 inline-flex items-center gap-2
+               rounded-[var(--hk-radius)] px-2.5 py-1 text-xs leading-none font-bold tracking-wide
+               tabular-nums select-none"
+        :data-tone="paperStateBadge.tone"
+      >
+        <span class="paper-state-dot size-2 shrink-0 rounded-full" aria-hidden="true" />
+        <span role="status" aria-live="polite">{{ paperStateBadge.label }}</span>
+        <span v-if="paperStateBadge.detail" class="paper-state-ratio">{{ paperStateBadge.detail }}</span>
+      </div>
+
+      <DetectPaperInfoOverlay
+        v-if="detect.isRunning"
+        :status="detect.status"
+        :badge="paperStateBadge"
+      />
+
+      <div
         v-if="!hasFrame"
         class="relative grid justify-items-center gap-2.5 text-center select-none"
       >
@@ -181,3 +220,37 @@ function handleOpenStream() {
     </AppViewport>
   </AppPanel>
 </template>
+
+<style scoped>
+.paper-state-pill {
+  border: 1px solid var(--hk-hairline);
+  background: var(--hk-charcoal);
+  color: var(--hk-white);
+}
+
+.paper-state-dot {
+  background: currentColor;
+}
+
+.paper-state-pill[data-tone='ok'] {
+  border-color: var(--hk-primary);
+  background: var(--hk-primary);
+  color: var(--hk-white);
+}
+
+.paper-state-pill[data-tone='danger'] {
+  border-color: var(--hk-danger-solid);
+  background: var(--hk-danger-solid);
+  color: var(--hk-white);
+}
+
+.paper-state-pill[data-tone='warning'] {
+  border-color: var(--hk-toast-warning);
+  background: var(--hk-toast-warning);
+  color: var(--hk-white);
+}
+
+.paper-state-ratio {
+  opacity: .9;
+}
+</style>

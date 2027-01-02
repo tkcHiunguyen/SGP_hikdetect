@@ -8,6 +8,7 @@ const props = defineProps({
   height: [Number, String],
   draggable: { type: Boolean, default: true },
   closeOnEsc: { type: Boolean, default: true },
+  disableClose: Boolean,
   showOk: Boolean,
   showApply: Boolean,
   showCancel: Boolean,
@@ -38,6 +39,7 @@ watchPostEffect(() => {
 
 // Cancel, Close and Escape dismiss without confirming.
 function handleCancel() {
+  if (props.disableClose) return
   open.value = false
   emit('cancel')
 }
@@ -94,7 +96,7 @@ function handleMoveKey(event) {
     class="app-modal"
     :style="[{ width: toCssSize(width), height: toCssSize(height) }, offset]"
     :aria-labelledby="titleId"
-    @cancel.prevent="closeOnEsc && handleCancel()"
+    @cancel.prevent="closeOnEsc && !disableClose && handleCancel()"
     @close="handleClose"
   >
     <header
@@ -113,7 +115,7 @@ function handleMoveKey(event) {
       >{{ title }}</h2>
       <span v-if="draggable" :id="titleId + '-move'" class="sr-only">Use arrow keys to move the window.</span>
       <AppButton
-        variant="ghost" icon-only aria-label="Close" text-color="var(--hk-white)"
+        variant="ghost" icon-only aria-label="Close" :disabled="disableClose" text-color="var(--hk-white)"
         hover-color="var(--hk-danger-border)" hover-text-color="var(--hk-white)"
         @pointerdown.stop @click="handleCancel"
       >

@@ -17,6 +17,7 @@ const props = defineProps({
   precision: Number,
   compact: Boolean,
   disabled: Boolean,
+  live: Boolean,
 })
 
 const input = useTemplateRef('input')
@@ -34,6 +35,13 @@ function isValidInput(field) {
   const next = field.valueAsNumber
   return Number.isFinite(next) && field.validity.valid
     && (props.max == null || next <= props.max || (props.displayMax != null && next === props.displayMax))
+}
+
+function handleInput(field) {
+  if (!props.live || props.disabled || !isValidInput(field)) return
+  const raw = field.value.trim()
+  if (!raw || raw.endsWith('.') || String(field.valueAsNumber) !== raw) return
+  if (field.valueAsNumber !== value.value) value.value = field.valueAsNumber
 }
 
 function handleChange(field, commit = true) {
@@ -86,6 +94,7 @@ function handleStep(direction) {
         :disabled="disabled"
         @keydown.enter="handleEnter($event.currentTarget)"
         @keydown="handleKeydown"
+        @input="handleInput($event.currentTarget)"
         @change="handleChange($event.currentTarget)"
       />
       <span v-if="unit" aria-hidden="true">{{ unit }}</span>

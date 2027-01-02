@@ -168,6 +168,7 @@ onUnmounted(() => {
 
 <style scoped>
 .tabs-rail {
+  overflow: hidden;
   border: 1px solid var(--hk-hairline);
   background: var(--hk-viewport-bg);
 }

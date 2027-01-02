@@ -1,5 +1,5 @@
 <script setup>
-import { computed, ref } from 'vue'
+import { computed, onDeactivated, ref } from 'vue'
 import actualSize from '@/assets/icons/mvs/ActualSize.png'
 import fitToWindow from '@/assets/icons/mvs/FitToWindow.png'
 import gridNormal from '@/assets/icons/mvs/ic_grid_normal.png'
@@ -47,6 +47,10 @@ function handleActualZoom() {
 function handleOpenConfig() {
   configOpen.value = true
 }
+
+onDeactivated(() => {
+  configOpen.value = false
+})
 </script>
 
 <template>
@@ -58,7 +62,7 @@ function handleOpenConfig() {
         <div class="flex min-w-0 items-center gap-2">
           <AppStatusBadge
             class="detect-status min-h-[var(--hk-compact-control-height)] min-w-[5.25rem] justify-center"
-            :data-state="detect.isRunning ? 'running' : (statusBadge.tone === 'danger' ? 'error' : 'idle')"
+            :data-state="statusBadge.label.toLowerCase()"
             :label="statusBadge.label"
             :tone="statusBadge.tone"
           />
@@ -209,6 +213,13 @@ function handleOpenConfig() {
   border-color: var(--hk-primary);
   border-left-color: var(--hk-primary);
   background-color: var(--hk-primary);
+  color: var(--hk-white);
+}
+
+.detect-status.status-badge[data-state='pending'] {
+  border-color: var(--hk-toast-warning);
+  border-left-color: var(--hk-toast-warning);
+  background-color: var(--hk-toast-warning);
   color: var(--hk-white);
 }
 

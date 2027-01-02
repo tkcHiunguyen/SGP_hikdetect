@@ -1,13 +1,16 @@
 import { computed, ref } from 'vue'
 import { defineStore } from 'pinia'
 import {
+  DEFAULT_PAPER_CHECK_CONFIG,
   applyPaperReference as apiApplyPaperReference,
   capturePaperSnapshot as apiCapturePaperSnapshot,
   clearPaperReference as apiClearPaperReference,
+  getDetectionConfig as apiGetDetectionConfig,
   getDetectionStatus,
   getPaperReference as apiGetPaperReference,
   startDetection,
   stopDetection,
+  updateDetectionConfig as apiUpdateDetectionConfig,
 } from '../services/detection/detectionApi.js'
 
 export const DETECT_TOGGLE_COOLDOWN_MS = 3000
@@ -26,6 +29,16 @@ const IDLE_STATUS = Object.freeze({
   skippedFrames: 0,
   lastElapsedMs: 0,
   frameIndex: null,
+  paperState: null,
+  paperAcceptedRatio: null,
+  paperAcceptRatio: null,
+  paperBrightnessRange: null,
+  paperConfirmFrames: null,
+  paperReleaseFrames: null,
+  paperFlattenApplied: null,
+  paperAllowDownstream: null,
+  paperCandidate: null,
+  paperResizeShape: null,
   error: null,
 })
 
@@ -47,11 +60,17 @@ export const useDetectStore = defineStore('detect', () => {
   const lastError = ref(null)
   let toggleCooldownUntilMs = 0
 
-  // Session-guarded persisted clean paper reference metadata.
+  // Session-guarded persisted clean paper reference metadata and detection config.
   const paperSample = ref(null)
   const paperSampleLoaded = ref(false)
   const paperSampleLoading = ref(false)
   const paperSampleBusy = ref(false)
+  const paperCheckConfig = ref({ ...DEFAULT_PAPER_CHECK_CONFIG })
+  const configVersion = ref(0)
+  const configLoaded = ref(false)
+  const configLoading = ref(false)
+  const configSaving = ref(false)
+  const configError = ref(null)
 
   const isRunning = computed(() => status.value.running === true)
   const isBusy = computed(() => actionPending.value !== null)
@@ -72,6 +91,12 @@ export const useDetectStore = defineStore('detect', () => {
     paperSampleLoaded.value = false
     paperSampleLoading.value = false
     paperSampleBusy.value = false
+    paperCheckConfig.value = { ...DEFAULT_PAPER_CHECK_CONFIG }
+    configVersion.value = 0
+    configLoaded.value = false
+    configLoading.value = false
+    configSaving.value = false
+    configError.value = null
     if (
       !deviceId
       || (status.value.deviceId && status.value.deviceId !== deviceId)
@@ -91,7 +116,7 @@ export const useDetectStore = defineStore('detect', () => {
     }
     status.value = nextStatus
     if (nextStatus.error) lastError.value = nextStatus.error
-    else if (nextStatus.running) lastError.value = null
+    else if (nextStatus.running || nextStatus.state === 'idle') lastError.value = null
   }
 
   function applyPaperReference(payload) {
@@ -101,11 +126,23 @@ export const useDetectStore = defineStore('detect', () => {
     paperSampleLoaded.value = true
   }
 
+  function applyConfig(payload) {
+    if (!payload || payload.deviceId !== activeCameraId.value) return
+    if (activeConnectionId.value && payload.connectionId !== activeConnectionId.value) return
+    const incomingVersion = payload.version ?? 0
+    if (configLoaded.value && incomingVersion < configVersion.value) return
+    paperCheckConfig.value = { ...payload.paperCheck }
+    configVersion.value = incomingVersion
+    configLoaded.value = true
+    configError.value = null
+  }
+
   function applyError(message) {
     lastError.value = message
   }
 
   function clearRuntimeOnDisconnect() {
+    sessionRevision.value += 1
     status.value = { ...IDLE_STATUS }
     lastError.value = null
     toggleCooldownUntilMs = 0
@@ -113,6 +150,12 @@ export const useDetectStore = defineStore('detect', () => {
     paperSampleLoaded.value = false
     paperSampleLoading.value = false
     paperSampleBusy.value = false
+    paperCheckConfig.value = { ...DEFAULT_PAPER_CHECK_CONFIG }
+    configVersion.value = 0
+    configLoaded.value = false
+    configLoading.value = false
+    configSaving.value = false
+    configError.value = null
   }
 
   async function requestLoadInitial() {
@@ -125,6 +168,58 @@ export const useDetectStore = defineStore('detect', () => {
       const message = errorDetail(error, 'Could not load detection state.')
       console.log('[Detection] Initial load failed', error.message, error.body ?? error)
       return { error: message }
+    }
+  }
+
+  async function requestLoadConfig(deviceId = activeCameraId.value, connectionId = activeConnectionId.value) {
+    if (!deviceId || !connectionId) return { skipped: true }
+    if (
+      deviceId === activeCameraId.value
+      && connectionId === activeConnectionId.value
+      && (configLoaded.value || configLoading.value)
+    ) {
+      return { cached: true }
+    }
+    const rev = sessionRevision.value
+    configLoading.value = true
+    configError.value = null
+    try {
+      const payload = await apiGetDetectionConfig(deviceId, connectionId)
+      if (rev !== sessionRevision.value) return { stale: true }
+      applyConfig(payload)
+      return { ok: true, config: payload.paperCheck }
+    } catch (error) {
+      const message = errorDetail(error, 'Could not load detection configuration.')
+      if (rev === sessionRevision.value) configError.value = message
+      console.log('[DetectionConfig] Load failed', error.message, error.body ?? error)
+      return { error: message, status: error?.status }
+    } finally {
+      if (rev === sessionRevision.value) configLoading.value = false
+    }
+  }
+
+  async function requestSaveConfig(paperCheck) {
+    if (configSaving.value) return { busy: true }
+    if (!activeCameraId.value || !activeConnectionId.value) {
+      return { error: 'Connect a camera before saving detection configuration.' }
+    }
+    const rev = sessionRevision.value
+    configSaving.value = true
+    try {
+      const payload = await apiUpdateDetectionConfig({
+        deviceId: activeCameraId.value,
+        connectionId: activeConnectionId.value,
+        paperCheck,
+      })
+      if (rev !== sessionRevision.value) return { stale: true }
+      applyConfig(payload)
+      return { ok: true, config: payload.paperCheck, version: payload.version }
+    } catch (error) {
+      const message = errorDetail(error, 'Could not save detection configuration.')
+      console.log('[DetectionConfig] Save failed', error.message, error.body ?? error)
+      return { error: message, status: error?.status }
+    } finally {
+      if (rev === sessionRevision.value) configSaving.value = false
     }
   }
 
@@ -141,12 +236,13 @@ export const useDetectStore = defineStore('detect', () => {
     paperSampleLoading.value = true
     try {
       const payload = await apiGetPaperReference(deviceId, connectionId)
-      if (rev === sessionRevision.value) applyPaperReference(payload)
+      if (rev !== sessionRevision.value) return { stale: true }
+      applyPaperReference(payload)
       return { ok: true, sample: payload.sample }
     } catch (error) {
       const message = errorDetail(error, 'Could not load clean paper sample.')
       console.log('[PaperSample] Load failed', error.message, error.body ?? error)
-      return { error: message }
+      return { error: message, status: error?.status }
     } finally {
       if (rev === sessionRevision.value) paperSampleLoading.value = false
     }
@@ -186,7 +282,8 @@ export const useDetectStore = defineStore('detect', () => {
         snapshotId,
         crop,
       })
-      if (rev === sessionRevision.value) applyPaperReference(payload)
+      if (rev !== sessionRevision.value) return { stale: true }
+      applyPaperReference(payload)
       return { ok: true, sample: payload.sample }
     } catch (error) {
       const message = errorDetail(error, 'Could not save clean paper sample.')
@@ -209,7 +306,8 @@ export const useDetectStore = defineStore('detect', () => {
         deviceId: activeCameraId.value,
         connectionId: activeConnectionId.value,
       })
-      if (rev === sessionRevision.value) applyPaperReference(payload)
+      if (rev !== sessionRevision.value) return { stale: true }
+      applyPaperReference(payload)
       return { ok: true }
     } catch (error) {
       const message = errorDetail(error, 'Could not clear clean paper sample.')
@@ -278,12 +376,21 @@ export const useDetectStore = defineStore('detect', () => {
     paperSampleLoaded,
     paperSampleLoading,
     paperSampleBusy,
+    paperCheckConfig,
+    configVersion,
+    configLoaded,
+    configLoading,
+    configSaving,
+    configError,
     syncCameraSession,
     applyStatus,
+    applyConfig,
     applyPaperReference,
     applyError,
     clearRuntimeOnDisconnect,
     requestLoadInitial,
+    requestLoadConfig,
+    requestSaveConfig,
     requestLoadPaperReference,
     requestCapturePaperSnapshot,
     requestApplyPaperReference,

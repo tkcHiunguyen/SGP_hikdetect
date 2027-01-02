@@ -12,8 +12,11 @@ import { useCameraStore } from '@/stores/cameraStore.js'
 import { useDetectStore } from '@/stores/detectStore.js'
 import PaperSampleModal from './PaperSampleModal.vue'
 
+const props = defineProps({
+  disabled: Boolean,
+})
 const emit = defineEmits(['navigate-stream'])
-const enabled = defineModel('enabled', { type: Boolean, default: true })
+const config = defineModel('config', { type: Object, required: true })
 
 const cameras = useCameraStore()
 const detect = useDetectStore()
@@ -27,6 +30,7 @@ const refusal = ref(null)
 let captureRequestToken = 0
 
 const cameraConnected = computed(() => Boolean(cameras.connectedDeviceId && cameras.connectionId))
+const enabled = computed(() => Boolean(config.value.paperCheckEnabled))
 const sample = computed(() => detect.paperSample)
 const refusalOpen = computed({
   get: () => Boolean(refusal.value),
@@ -43,13 +47,11 @@ const sampleCropOverlay = computed(() => {
   }
 })
 
-// Load persisted clean paper sample for the active camera session from MySQL.
+// Clear temporary snapshot state when the camera session disconnects.
 watch(
   () => [cameras.connectedDeviceId, cameras.connectionId],
   ([deviceId, connectionId]) => {
-    if (deviceId && connectionId) {
-      void detect.requestLoadPaperReference(deviceId, connectionId)
-    } else {
+    if (!deviceId || !connectionId) {
       snapshot.value = null
       snapshotError.value = ''
     }
@@ -65,8 +67,12 @@ watch(sampleModalOpen, isOpen => {
   }
 })
 
+function handleToggleEnabled(nextValue) {
+  config.value = { ...config.value, paperCheckEnabled: Boolean(nextValue) }
+}
+
 function showRefusal(reason) {
-  const config = {
+  const configMap = {
     'no-camera': {
       title: 'No camera connected',
       message: 'Connect a camera before capturing a clean paper sample.',
@@ -83,9 +89,9 @@ function showRefusal(reason) {
       canGoToStream: true,
     },
   }[reason]
-  if (!config) return
-  refusal.value = config
-  toast.warning({ title: config.title, message: config.message })
+  if (!configMap) return
+  refusal.value = configMap
+  toast.warning({ title: configMap.title, message: configMap.message })
 }
 
 async function acquireSnapshot({ fresh = false } = {}) {
@@ -194,7 +200,7 @@ function handleGoToStream() {
 </script>
 
 <template>
-  <div class="paper-check-tab flex h-full min-h-0 flex-col gap-3">
+  <div class="paper-check-tab flex h-full min-h-0 flex-col gap-3 overflow-auto">
     <div
       class="paper-check-switch flex items-center justify-between gap-4 rounded-[var(--hk-radius)] px-4 py-2.5"
       :data-enabled="enabled || undefined"
@@ -212,9 +218,11 @@ function handleGoToStream() {
         </span>
       </div>
       <AppToggle
-        v-model="enabled"
+        :model-value="enabled"
+        :disabled="props.disabled"
         label="Enable Paper Check"
         thumb-color="var(--hk-white)"
+        @update:model-value="handleToggleEnabled"
       />
     </div>
 

@@ -1,8 +1,12 @@
 import assert from 'node:assert/strict'
 import { EventEmitter } from 'node:events'
 import { test } from 'node:test'
+import { fileURLToPath } from 'node:url'
+import vue from '@vitejs/plugin-vue'
 import { createPinia, disposePinia, setActivePinia } from 'pinia'
-import { effectScope, nextTick, ref, shallowRef } from 'vue'
+import { createServer } from 'vite'
+import { effectScope, h, nextTick, ref, shallowRef } from 'vue'
+import { renderToString } from 'vue/server-renderer'
 import { clearToasts, useToast } from '../src/components/ui/useToast.js'
 import { useDetectHeader } from '../src/features/detect/detect_header/useDetectHeader.js'
 import { useDetectionPreview } from '../src/features/detect/inspection_view/useDetectionPreview.js'
@@ -41,7 +45,7 @@ test('detect store applies active session state and rejects stale sessions', asy
   })
   assert.equal(store.isRunning, false)
 
-  // Status from the active connection updates running state.
+  // Status from the active connection updates running state and live paper telemetry.
   socket.emit('detection-state', {
     state: 'running',
     running: true,
@@ -49,12 +53,32 @@ test('detect store applies active session state and rejects stale sessions', asy
     connection_id: CONN_A,
     stream_epoch: 100,
     run_id: 'live_123456789abc',
+    paper_state: 'PAPER_BREAK_SUSPECTED',
+    paper_accepted_ratio: 0.425,
+    paper_accept_ratio: 0.9,
+    paper_brightness_range: [172, 208],
+    paper_confirm_frames: 2,
+    paper_release_frames: 3,
+    paper_flatten_applied: false,
+    paper_allow_downstream: false,
+    paper_candidate: true,
+    paper_resize_shape: [160, 120],
   })
   assert.equal(store.isRunning, true)
+  assert.equal(store.status.paperState, 'PAPER_BREAK_SUSPECTED')
+  assert.equal(store.status.paperAcceptedRatio, 0.425)
+  assert.equal(store.status.paperAcceptRatio, 0.9)
+  assert.deepEqual(store.status.paperBrightnessRange, [172, 208])
+  assert.equal(store.status.paperConfirmFrames, 2)
+  assert.equal(store.status.paperReleaseFrames, 3)
+  assert.equal(store.status.paperFlattenApplied, false)
+  assert.equal(store.status.paperAllowDownstream, false)
+  assert.deepEqual(store.status.paperResizeShape, [160, 120])
 
   // Reconnecting the same camera with a new connectionId clears stale running state.
   store.syncCameraSession('cam-1', CONN_B)
   assert.equal(store.isRunning, false)
+  assert.equal(store.status.paperState, null)
 
   // Socket disconnect clears any prior error along with runtime state.
   store.applyError('Worker failed')
@@ -171,6 +195,20 @@ test('detect header toggles Start/Stop Detect, enforces cooldown warning toast, 
   assert.deepEqual(header.statusBadge.value, { label: 'Running', tone: 'success' })
   assert.equal(header.elapsedMsText.value, '12.35 ms')
   assert.equal(header.frameIndexText.value, 'Frame 42')
+
+  // Paper gate blocking downstream flips header badge from Running to Pending, and back once allowed.
+  detect.applyStatus({
+    ...detect.status,
+    paperState: 'PAPER_BREAK_SUSPECTED',
+    paperAllowDownstream: false,
+  })
+  assert.deepEqual(header.statusBadge.value, { label: 'Pending', tone: 'warning' })
+  detect.applyStatus({
+    ...detect.status,
+    paperState: 'PAPER_PRESENT',
+    paperAllowDownstream: true,
+  })
+  assert.deepEqual(header.statusBadge.value, { label: 'Running', tone: 'success' })
 
   // Clicking Stop immediately inside 3s cooldown is blocked and shows remaining seconds.
   assert.equal(DETECT_TOGGLE_COOLDOWN_MS, 3000)
@@ -532,4 +570,246 @@ test('detect store loads, captures, applies, clears and syncs real clean paper s
   const clearRes = await store.requestClearPaperReference()
   assert.equal(clearRes.ok, true)
   assert.equal(requests[2].method, 'DELETE')
+})
+
+test('detect store loads, saves and syncs Paper Check configuration via API and Socket.IO', async t => {
+  const pinia = createPinia()
+  setActivePinia(pinia)
+  const requests = []
+  let nextResponse = null
+  const previousFetch = globalThis.fetch
+  globalThis.fetch = async (path, options) => {
+    requests.push({
+      path,
+      method: options?.method ?? 'GET',
+      body: options?.body ? JSON.parse(options.body) : null,
+    })
+    const res = nextResponse
+    return {
+      ok: res.ok,
+      status: res.status,
+      json: async () => res.body,
+    }
+  }
+  t.after(() => {
+    globalThis.fetch = previousFetch
+    disposePinia(pinia)
+  })
+
+  const store = useDetectStore()
+  store.syncCameraSession('cam-1', CONN_A)
+
+  const socket = new EventEmitter()
+  const stop = listenForDetectionEvents(socket, {
+    onState: store.applyStatus,
+    onConfig: store.applyConfig,
+    onPaperReference: store.applyPaperReference,
+    onError: store.applyError,
+    onDisconnect: store.clearRuntimeOnDisconnect,
+  })
+  t.after(stop)
+
+  // 1. Load persisted config via GET /api/detection/config.
+  nextResponse = {
+    ok: true,
+    status: 200,
+    body: {
+      device_id: 'cam-1',
+      connection_id: CONN_A,
+      version: 2,
+      paper_check: {
+        paper_check_enabled: true,
+        paper_resize_scale: 0.2,
+        paper_confirm_frames: 4,
+        paper_release_frames: 5,
+        paper_brightness_tolerance: 22.5,
+        paper_accept_ratio: 0.85,
+        paper_flatten_enabled: true,
+      },
+    },
+  }
+  const loadRes = await store.requestLoadConfig('cam-1', CONN_A)
+  assert.equal(loadRes.ok, true)
+  assert.equal(store.configVersion, 2)
+  assert.equal(store.paperCheckConfig.paperBrightnessTolerance, 22.5)
+  assert.equal(store.paperCheckConfig.paperFlattenEnabled, true)
+
+  // 2. Save updated config via PUT /api/detection/config.
+  nextResponse = {
+    ok: true,
+    status: 200,
+    body: {
+      device_id: 'cam-1',
+      connection_id: CONN_A,
+      version: 3,
+      paper_check: {
+        paper_check_enabled: false,
+        paper_resize_scale: 0.2,
+        paper_confirm_frames: 4,
+        paper_release_frames: 5,
+        paper_brightness_tolerance: 22.5,
+        paper_accept_ratio: 0.85,
+        paper_flatten_enabled: true,
+      },
+    },
+  }
+  const saveRes = await store.requestSaveConfig({
+    ...store.paperCheckConfig,
+    paperCheckEnabled: false,
+  })
+  assert.equal(saveRes.ok, true)
+  assert.equal(requests[1].method, 'PUT')
+  assert.equal(requests[1].path, '/api/detection/config')
+  assert.equal(requests[1].body.paper_check.paper_check_enabled, false)
+  assert.equal(store.paperCheckConfig.paperCheckEnabled, false)
+  assert.equal(store.configVersion, 3)
+
+  // 3. Socket broadcast updates matching session and ignores stale sessions.
+  socket.emit('detection-config', {
+    device_id: 'cam-1',
+    connection_id: CONN_B,
+    version: 9,
+    paper_check: { paper_check_enabled: true },
+  })
+  assert.equal(store.paperCheckConfig.paperCheckEnabled, false)
+
+  socket.emit('detection-config', {
+    device_id: 'cam-1',
+    connection_id: CONN_A,
+    version: 4,
+    paper_check: { paper_check_enabled: true, paper_brightness_tolerance: 14 },
+  })
+  assert.equal(store.paperCheckConfig.paperCheckEnabled, true)
+  assert.equal(store.paperCheckConfig.paperBrightnessTolerance, 14)
+
+  // 4. Out-of-order older config version is ignored instead of rolling back newer state.
+  socket.emit('detection-config', {
+    device_id: 'cam-1',
+    connection_id: CONN_A,
+    version: 2,
+    paper_check: { paper_check_enabled: false, paper_brightness_tolerance: 99 },
+  })
+  assert.equal(store.configVersion, 4)
+  assert.equal(store.paperCheckConfig.paperCheckEnabled, true)
+  assert.equal(store.paperCheckConfig.paperBrightnessTolerance, 14)
+})
+
+test('detect store rejects stale config/sample responses after session switch and clears error on idle', async t => {
+  const pinia = createPinia()
+  setActivePinia(pinia)
+  let resolveFetch = null
+  const previousFetch = globalThis.fetch
+  globalThis.fetch = async () => new Promise(resolve => {
+    resolveFetch = resolve
+  })
+  t.after(() => {
+    globalThis.fetch = previousFetch
+    disposePinia(pinia)
+  })
+
+  const store = useDetectStore()
+  store.syncCameraSession('cam-1', CONN_A)
+
+  // Start saving on cam-1, then switch to cam-2 before the PUT settles.
+  const savePromise = store.requestSaveConfig({
+    ...store.paperCheckConfig,
+    paperBrightnessTolerance: 42,
+  })
+  store.syncCameraSession('cam-2', CONN_B)
+  resolveFetch({
+    ok: true,
+    status: 200,
+    json: async () => ({
+      device_id: 'cam-1',
+      connection_id: CONN_A,
+      version: 5,
+      paper_check: { paper_brightness_tolerance: 42 },
+    }),
+  })
+  const saveResult = await savePromise
+  assert.deepEqual(saveResult, { stale: true })
+  assert.equal(store.paperCheckConfig.paperBrightnessTolerance, 18)
+  assert.equal(store.configVersion, 0)
+
+  // Disconnecting mid-load invalidates the in-flight request via sessionRevision.
+  const loadPromise = store.requestLoadConfig('cam-2', CONN_B)
+  store.clearRuntimeOnDisconnect()
+  resolveFetch({
+    ok: true,
+    status: 200,
+    json: async () => ({
+      device_id: 'cam-2',
+      connection_id: CONN_B,
+      version: 2,
+      paper_check: { paper_brightness_tolerance: 31 },
+    }),
+  })
+  const loadResult = await loadPromise
+  assert.deepEqual(loadResult, { stale: true })
+  assert.equal(store.configLoaded, false)
+
+  // Clean idle status clears stale lastError (e.g. failed Stop followed by successful Stop).
+  store.applyError('Temporary stop failure')
+  assert.equal(store.lastError, 'Temporary stop failure')
+  store.applyStatus({
+    state: 'idle',
+    running: false,
+    deviceId: null,
+    connectionId: null,
+    streamEpoch: null,
+    runId: null,
+    roi: null,
+    inputFps: 0,
+    processingFps: 0,
+    processedFrames: 0,
+    skippedFrames: 0,
+    lastElapsedMs: 0,
+    frameIndex: null,
+    paperState: null,
+    paperAcceptedRatio: null,
+    paperAcceptRatio: null,
+    paperBrightnessRange: null,
+    paperConfirmFrames: null,
+    paperReleaseFrames: null,
+    paperFlattenApplied: null,
+    paperAllowDownstream: null,
+    paperCandidate: null,
+    paperResizeShape: null,
+    error: null,
+  })
+  assert.equal(store.lastError, null)
+})
+
+test('PaperCheckParams uses step="any" for float fields and step="1" for integer fields', async t => {
+  const server = await createServer({
+    configFile: false,
+    plugins: [vue()],
+    resolve: { alias: { '@': fileURLToPath(new URL('../src', import.meta.url)) } },
+    optimizeDeps: { noDiscovery: true },
+    server: { middlewareMode: true, watch: null, ws: false },
+  })
+  t.after(() => server.close())
+
+  const { default: PaperCheckParams } = await server.ssrLoadModule(
+    '/src/features/detect/detect_header/components/PaperCheckParams.vue',
+  )
+  const html = await renderToString(h(PaperCheckParams, {
+    modelValue: {
+      paperCheckEnabled: true,
+      paperResizeScale: 0.1,
+      paperConfirmFrames: 2,
+      paperReleaseFrames: 3,
+      paperBrightnessTolerance: 18.5,
+      paperAcceptRatio: 0.925,
+      paperFlattenEnabled: false,
+    },
+  }))
+
+  // Float fields must use step="any" so values like 10%, 100%, 18.5, 92.5 are never rejected by stepMismatch.
+  assert.match(html, /aria-label="Brightness Tolerance \(gray\)"[^>]*value="18\.5"[^>]*step="any"/)
+  assert.match(html, /aria-label="Accept Ratio \(%\)"[^>]*value="92\.5"[^>]*step="any"/)
+  assert.match(html, /aria-label="Resize Scale \(%\)"[^>]*value="10"[^>]*step="any"/)
+  // Integer frame counters stay step="1".
+  assert.match(html, /aria-label="Confirm Frames \(fr\)"[^>]*value="2"[^>]*step="1"/)
+  assert.match(html, /aria-label="Release Frames \(fr\)"[^>]*value="3"[^>]*step="1"/)
 })

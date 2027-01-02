@@ -6,6 +6,7 @@ from .controller import (
     apply_paper_reference,
     capture_paper_snapshot,
     clear_paper_reference,
+    get_detection_config,
     get_detection_status,
     get_paper_reference,
     get_paper_reference_image,
@@ -13,6 +14,7 @@ from .controller import (
     start_live_detection,
     stop_live_detection,
     stream_detection_frames,
+    update_detection_config,
 )
 
 detection_router = APIRouter(prefix="/detection", tags=["detection"])
@@ -38,6 +40,21 @@ detection_router.post(
         409: {"description": "Another camera detection session is active"},
     },
 )(stop_live_detection)
+detection_router.get(
+    "/config",
+    operation_id="get_detection_config",
+    summary="Read persisted detection configuration for the active camera",
+    responses={409: {"description": "Camera session inactive"}},
+)(get_detection_config)
+detection_router.put(
+    "/config",
+    operation_id="update_detection_config",
+    summary="Persist detection configuration and hot-update active worker",
+    responses={
+        409: {"description": "Camera session inactive"},
+        422: {"description": "Invalid detection configuration"},
+    },
+)(update_detection_config)
 detection_router.get(
     "/paper-reference",
     operation_id="get_paper_reference",
